@@ -1,28 +1,36 @@
-## 0.2.1
+## 0.3.0
 
-- Fixed Android 16KB page size compatibility ([#9](https://github.com/Ifoegbu1/deepar-flutter-plus/issues/9)) 🛠️
-  - Updated Android Gradle Plugin from 7.1.3 to 8.5.1 for 16KB page size support
-  - Updated Gradle wrapper from 7.1 to 8.5
-  - Updated compileSdkVersion from 31 to 35 (also fixes issues [#6](https://github.com/Ifoegbu1/deepar-flutter-plus/issues/6) and [#7](https://github.com/Ifoegbu1/deepar-flutter-plus/issues/7))
-  - Updated CameraX dependencies from alpha versions (1.1.0-alpha01) to stable versions (1.3.1) with 16KB support
-  - Added proper NDK configuration and packaging options for 16KB page size alignment
-  - Ensures Google Play Store compliance and prevents app rejections
-  - Updated README with 16KB page size requirements and DeepAR SDK version recommendations
-  - Updated example app Android configuration to match plugin updates
-  - Enhanced example app with improved AR experience 🎨
-    - Added permission handling for camera and microphone
-    - Implemented download progress tracking for effects from URLs
-    - Added loading overlay with thumbnail support and progress indicator
-    - Improved effect switching with automatic caching using flutter_cache_manager
-    - Enhanced error handling with user-friendly messages
-    - Better iOS-specific initialization handling
+- **Android 16KB Page Size Compliance (#13)**
+  - Replaced bundled 4KB-aligned `deepar.aar` with `ai.deepar.ar:DeepAR:5.6.22` from DeepAR's Maven repository
+  - Upgraded CameraX (`camera-core`, `camera-lifecycle`, `camera-camera2`) to `1.4.2`, `compileSdkVersion` to `35`, and AGP to `8.9.1`
+
+- **iOS dSYM & Shutdown Stability (#8, #10)**
+  - Packaged `DeepAR.framework` and its matching `DeepAR.framework.dSYM` into `DeepAR.xcframework` to resolve TestFlight missing-dSYM warnings
+  - Hardened iOS `destroy()` / `shutdown()` lifecycle to stop active capture/recording, detach camera before `shutdown()`, wait for `didFinishShutdown()` (with fallback timeout), and guard against double-destroy crashes
+
+- **Filter & Effect Reset (#11)**
+  - Added `clearEffect()`, `clearFilter()`, `clearFaceMask()`, and `clearAllEffects()`
+  - Updated `switchEffect()`, `switchFilter()`, `switchFaceMask()`, and `switchEffectWithSlot()` to accept `null` or empty strings on both Android and iOS
+
+- **Pause & Resume Camera (#3)**
+  - Added `pause()`, `resume()`, and `isPaused` across Dart, Android (`SafeCameraXHandler` + `changeLiveMode`), and iOS (`CameraController` + `DeepAR.pause()`/`resume()`)
+
+- **Xiaomi / CameraX Stability (#5)**
+  - Added `rowStride` / `pixelStride`-aware `YUV_NV21` frame packing in `SafeCameraXHandler` for devices with padded YUV planes
+  - Moved `ImageAnalysis` onto a dedicated background `ExecutorService`, migrated to `ResolutionSelector`, and fixed landscape orientation detection
+
+- **Agora / External Video Source Integration (#12)**
+  - Added `startFrameCapture()`, `stopFrameCapture()`, `frameStream`, and `DeepArVideoFrame` (`rgba` on Android, `bgra` on iOS)
+  - Added `AGORA_INTEGRATION.md` with a complete `agora_rtc_engine` bridge example
 
 ## 0.2.0
 
-- Version bump for new feature development 🚀
+- Added face detection and static image processing features 🎭
 
-  - Preparing for implementation of pause and resume camera methods
-  - Improved stability and performance
+  - Added `isFaceVisible` property to check if a face is currently detected
+  - Added `onFaceVisibilityChanged` callback to get notified when face visibility changes
+  - Added `processStaticImage()` method to apply effects to static images instead of camera feed
+  - Improved native platform integration for face detection events
 
 - Fixed iOS camera reinitialization issue 🛠️
   - Fixed white screen issue when destroying and recreating the controller on iOS

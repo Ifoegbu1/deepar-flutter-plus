@@ -16,6 +16,8 @@ class DeepArPlatformHandler {
       MethodChannel(PlatformStrings.generalChannel);
   static const MethodChannel _cameraXChannel =
       MethodChannel(PlatformStrings.cameraXChannel);
+  static const EventChannel _frameChannel =
+      EventChannel(PlatformStrings.frameEventChannel);
   MethodChannel _avCameraChannel(int view) =>
       MethodChannel(PlatformStrings.avCameraChannel + "/$view");
   static VideoResponse? _videoResponse;
@@ -32,6 +34,9 @@ class DeepArPlatformHandler {
   void setListenerIos(int view) {
     _avCameraChannel(view).setMethodCallHandler(listenFromNativeMethodHandler);
   }
+
+  // Callback for face visibility changes
+  static Function(bool)? onFaceVisibilityChanged;
 
   Future<void> listenFromNativeMethodHandler(MethodCall call) async {
     Map<dynamic, dynamic> data = call.arguments;
@@ -59,6 +64,13 @@ class DeepArPlatformHandler {
           _screenshotFilePath = null;
         }
 
+        break;
+      case "on_face_visibility_changed":
+        final bool isVisible = data['is_visible'] as bool;
+        debugPrint('Face visibility changed: $isVisible');
+        if (onFaceVisibilityChanged != null) {
+          onFaceVisibilityChanged!(isVisible);
+        }
         break;
       default:
         debugPrint('no method handler for method ${call.method}');
@@ -248,9 +260,67 @@ class DeepArPlatformHandler {
     return _avCameraChannel(view).invokeMethod<String?>("destroy");
   }
 
+  Stream<Map<dynamic, dynamic>> get frameStream => _frameChannel
+      .receiveBroadcastStream()
+      .map((event) => Map<dynamic, dynamic>.from(event as Map));
+
+  Future<bool> pauseAndroid() async {
+    return await _cameraXChannel.invokeMethod<bool>(
+            PlatformStrings.pauseCamera) ??
+        false;
+  }
+
+  Future<bool> resumeAndroid() async {
+    return await _cameraXChannel.invokeMethod<bool>(
+            PlatformStrings.resumeCamera) ??
+        false;
+  }
+
+  Future<bool> pauseIos(int view) async {
+    return await _avCameraChannel(view)
+            .invokeMethod<bool>(PlatformStrings.pauseCamera) ??
+        false;
+  }
+
+  Future<bool> resumeIos(int view) async {
+    return await _avCameraChannel(view)
+            .invokeMethod<bool>(PlatformStrings.resumeCamera) ??
+        false;
+  }
+
+  Future<bool> startFrameCaptureAndroid({int? width, int? height}) async {
+    return await _channel.invokeMethod<bool>(
+            PlatformStrings.startFrameCapture, {
+          if (width != null) 'width': width,
+          if (height != null) 'height': height,
+        }) ??
+        false;
+  }
+
+  Future<bool> stopFrameCaptureAndroid() async {
+    return await _channel
+            .invokeMethod<bool>(PlatformStrings.stopFrameCapture) ??
+        false;
+  }
+
+  Future<bool> startFrameCaptureIos(int view, {int? width, int? height}) async {
+    return await _avCameraChannel(view).invokeMethod<bool>(
+            PlatformStrings.startFrameCapture, {
+          if (width != null) 'width': width,
+          if (height != null) 'height': height,
+        }) ??
+        false;
+  }
+
+  Future<bool> stopFrameCaptureIos(int view) async {
+    return await _avCameraChannel(view)
+            .invokeMethod<bool>(PlatformStrings.stopFrameCapture) ??
+        false;
+  }
+
   Future<void> switchEffectWithSlot(
       {required String slot,
-      required String path,
+      required String? path,
       String targetGameObject = '',
       int face = 0}) {
     return _channel.invokeMethod("switchEffectWithSlot", {
@@ -263,7 +333,7 @@ class DeepArPlatformHandler {
 
   Future<void> switchEffectWithSlotIos(int view,
       {required String slot,
-      required String path,
+      required String? path,
       String targetGameObject = '',
       int face = 0}) {
     return _avCameraChannel(view).invokeMethod("switchEffectWithSlot", {
@@ -308,6 +378,30 @@ class DeepArPlatformHandler {
   Future<void> showCollidersIos(int view, bool enabled) {
     return _avCameraChannel(view)
         .invokeMethod("showColliders", {"enabled": enabled});
+  }
+
+  /// Process a static image with DeepAR effects on Android
+  Future<String?> processStaticImageAndroid({
+    required String imagePath,
+    required String outputPath,
+  }) async {
+    return _channel.invokeMethod<String>("process_static_image", {
+      "image_path": imagePath,
+      "output_path": outputPath,
+    });
+  }
+
+  /// Process a static image with DeepAR effects on iOS
+  Future<String?> processStaticImageIos({
+    required int textureId,
+    required String imagePath,
+    required String outputPath,
+  }) async {
+    return _avCameraChannel(textureId)
+        .invokeMethod<String>("process_static_image", {
+      "image_path": imagePath,
+      "output_path": outputPath,
+    });
   }
 
   Future<void> moveGameObject(

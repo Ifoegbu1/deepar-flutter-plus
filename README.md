@@ -6,7 +6,9 @@ This plugin is a fork of the official SDK for [DeepAR](https://pub.dev/packages/
 
 The current version of plugin supports:
 
-- Load effects from assets, file paths, and URLs with caching ✨ (New!)
+- Face detection with visibility callbacks ✨ (New in v0.2.0!)
+- Process static images with DeepAR effects ✨ (New in v0.2.0!)
+- Load effects from assets, file paths, and URLs with caching ✅
 - Live AR previews ✅
 - Take screenshots ✅
 - Record Videos ✅
@@ -17,6 +19,8 @@ The current version of plugin supports:
 | ------- | ------- | --------- |
 |         | SDK 23+ | iOS 13.0+ |
 
+> **New in v0.2.0**: Added face detection callbacks and static image processing capabilities. Fixed iOS camera reinitialization issues.
+>
 > ⚠️ **BREAKING CHANGE in v0.1.7**: The `initialize()` method now returns an `InitializeResult` object with `success` and `message` properties instead of just a boolean. See the [initialization section](#flutter) for updated usage.
 >
 > **New in v0.1.9**: Updated iOS implementation for the latest DeepAR SDK with improved compatibility and effect loading.
@@ -31,11 +35,12 @@ Once done, please add the latest `deepar_flutter_plus` dependency to your pubspe
 
 **Android**:
 
-1.  compileSdkVersion should be 35 or more (required for 16KB page size support and Google Play Store compliance).
-2.  minSdkVersion should be 23 or more.
-3.  Download the native android dependencies from the [downloads](https://developer.deepar.ai/downloads) section and paste it in your flutter project at `android/app/libs/deepar.aar`.
-    - **Important**: For 16KB page size support, ensure you're using DeepAR Android SDK version 5.6.20 or later.
-4.  Make sure to `pub clean` & `flutter pub upgrade` to fetch latest working code.
+1.  `compileSdkVersion` should be 35 or more.
+2.  `minSdkVersion` should be 23 or more.
+3.  The plugin automatically pulls `ai.deepar.ar:DeepAR:5.6.22` (16KB page-size compliant) from DeepAR's Maven repository. If your app's `settings.gradle` uses `RepositoriesMode.FAIL_ON_PROJECT_REPOS`, add `maven { url "https://sdk.developer.deepar.ai/maven-android-repository/releases/" }` to your `dependencyResolutionManagement.repositories` block.
+4.  Make sure to `flutter clean` & `flutter pub upgrade` to fetch the latest working code.
+
+> Looking to stream DeepAR effects into Agora? See [AGORA_INTEGRATION.md](AGORA_INTEGRATION.md).
 
 **iOS**:
 
@@ -190,5 +195,66 @@ if (_controller.isRecording) {
     final File videoFile = _controller.startVideoRecording();
 }
 ```
+
+6. To detect faces and get notified when face visibility changes:
+
+```dart
+// Set up the face visibility callback
+_controller.onFaceVisibilityChanged = (isVisible) {
+  setState(() {
+    _isFaceDetected = isVisible;
+  });
+};
+
+// Check current face visibility status
+bool isFaceCurrentlyVisible = _controller.isFaceVisible;
+```
+
+7. To process static images with DeepAR effects:
+
+```dart
+// Process a static image with the current DeepAR effect
+final String? processedImagePath = await _controller.processStaticImage(
+  imagePath: '/path/to/input/image.jpg',
+  outputPath: '/path/to/output/image.jpg', // Optional, will create a temp file if not provided
+);
+
+// Now you can display or share the processed image
+if (processedImagePath != null) {
+  Image.file(File(processedImagePath));
+}
+```
+
+For a complete example of face detection and static image processing, see the [face_detection_example.dart](example/lib/face_detection_example.dart) file.
+
+8. To change filter intensity and parameters in real-time:
+
+```dart
+// Change filter intensity (0.0 to 1.0)
+await _controller.changeParameterFloat(
+  gameObject: "Beauty",
+  intensity: 0.7, // 70% intensity
+  component: "BeautyComponent",
+  parameter: "intensity",
+);
+
+// Toggle filter features on/off
+await _controller.changeParameterBool(
+  gameObject: "SkinSmooth",
+  value: true,
+  component: "SmoothComponent",
+  parameter: "enabled",
+);
+
+// You can also use the generic changeParameter method
+await _controller.changeParameter(
+  gameObject: "FaceEnhancer",
+  component: "BrightnessComponent",
+  parameter: "brightness",
+  newParameter: 0.5, // Float value
+);
+```
+
+For a complete example of real-time filter intensity control, see the [filter_intensity_example.dart](example/lib/filter_intensity_example.dart) file.
 
 For more info, please visit: [Developer Help](https://help.deepar.ai/en/).

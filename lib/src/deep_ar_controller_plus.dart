@@ -12,6 +12,47 @@ import 'platform_strings.dart';
 import 'resolution_preset.dart';
 import 'utils.dart';
 
+/// A processed video frame emitted by DeepAR when frame capture is active.
+class DeepArVideoFrame {
+  /// Raw pixel bytes (`rgba` on Android, `bgra` on iOS).
+  final Uint8List bytes;
+
+  /// Frame width in pixels.
+  final int width;
+
+  /// Frame height in pixels.
+  final int height;
+
+  /// Frame rotation in degrees.
+  final int rotation;
+
+  /// Pixel format (`"rgba"` or `"bgra"`).
+  final String format;
+
+  /// Capture timestamp in milliseconds since epoch.
+  final int timestampMs;
+
+  const DeepArVideoFrame({
+    required this.bytes,
+    required this.width,
+    required this.height,
+    required this.rotation,
+    required this.format,
+    required this.timestampMs,
+  });
+
+  factory DeepArVideoFrame.fromMap(Map<dynamic, dynamic> map) {
+    return DeepArVideoFrame(
+      bytes: map['bytes'] as Uint8List,
+      width: map['width'] as int,
+      height: map['height'] as int,
+      rotation: (map['rotation'] as int?) ?? 0,
+      format: (map['format'] as String?) ?? 'rgba',
+      timestampMs: (map['timestamp'] as int?) ?? 0,
+    );
+  }
+}
+
 /// Result of the initialize method containing success status and a message
 class InitializeResult {
   /// Whether initialization was successful
@@ -25,6 +66,9 @@ class InitializeResult {
 }
 
 /// Controls all interaction with DeepAR Sdk.
+/// Callback for face visibility changes
+typedef FaceVisibilityCallback = void Function(bool isVisible);
+
 class DeepArControllerPlus {
   late final DeepArPlatformHandler _deepArPlatformHandler;
   late final Resolution _resolution;
@@ -35,9 +79,14 @@ class DeepArControllerPlus {
   bool _hasPermission = false;
   String? _iosLicenseKey;
   bool _isRecording = false;
+  bool _isFaceVisible = false;
+  bool _isPaused = false;
 
   CameraDirection _cameraDirection = CameraDirection.front;
   bool _flashState = false;
+
+  /// Callback that will be invoked when face visibility changes
+  FaceVisibilityCallback? onFaceVisibilityChanged;
 
   DeepArControllerPlus() {
     _deepArPlatformHandler = DeepArPlatformHandler();
@@ -85,6 +134,9 @@ class DeepArControllerPlus {
   ///Return true if the recording is in progress.
   bool get isRecording => _isRecording;
 
+  ///Return true if the camera and rendering are currently paused.
+  bool get isPaused => _isPaused;
+
   ///Get current flash state as [FlashState.on] or [FlashState.off]
   bool get flashState => _flashState;
 
@@ -95,6 +147,9 @@ class DeepArControllerPlus {
     assert(isInitialized, "DeepArController isn't initialized yet");
     return _imageSize!;
   }
+
+  ///Returns true if a face is currently detected in the frame
+  bool get isFaceVisible => _isFaceVisible;
 
   ///Get current  camera direction as [CameraDirection.front] or [CameraDirection.rear]
   CameraDirection get cameraDirection => _cameraDirection;
@@ -411,12 +466,15 @@ class DeepArControllerPlus {
     return path;
   }
 
-  ///Switch DeepAR with the passed [effect] path from assets, file paths or URL
-  Future<String?> switchEffect(String effect) async {
-    final effectPath = await _resolveEffectPath(effect, 'Effect').then((path) {
-      log('Resolved effect path: $path');
-      return path;
-    });
+  ///Switch DeepAR with the passed [effect] path from assets, file paths or URL.
+  ///Pass `null` or an empty string to remove the current effect.
+  Future<String?> switchEffect(String? effect) async {
+    final String? effectPath = (effect == null || effect.trim().isEmpty)
+        ? null
+        : await _resolveEffectPath(effect, 'Effect').then((path) {
+            log('Resolved effect path: $path');
+            return path;
+          });
     return platformRun(
         androidFunction: () =>
             _deepArPlatformHandler.switchEffectAndroid(effectPath),
@@ -424,10 +482,11 @@ class DeepArControllerPlus {
             _deepArPlatformHandler.switchCameraIos(effectPath, _textureId!));
   }
 
-  ///Load contents of a DeepAR Studio file as an effect/filter in the scene
+  ///Load contents of a DeepAR Studio file as an effect/filter in the scene.
+  ///Pass `null` for [path] to clear the specified [slot].
   Future<void> switchEffectWithSlot(
       {required String slot,
-      required String path,
+      required String? path,
       String? targetGameObject,
       int? face}) async {
     await platformRun(
@@ -437,9 +496,12 @@ class DeepArControllerPlus {
             .switchEffectWithSlotIos(_textureId!, slot: slot, path: path));
   }
 
-  ///Switch DeepAR with the passed [mask] path from assets, file path or URL
-  Future<String?> switchFaceMask(String mask) async {
-    final maskPath = await _resolveEffectPath(mask, 'Face Mask');
+  ///Switch DeepAR with the passed [mask] path from assets, file path or URL.
+  ///Pass `null` or an empty string to remove the current face mask.
+  Future<String?> switchFaceMask(String? mask) async {
+    final String? maskPath = (mask == null || mask.trim().isEmpty)
+        ? null
+        : await _resolveEffectPath(mask, 'Face Mask');
     return platformRun(
         androidFunction: () =>
             _deepArPlatformHandler.switchFaceMaskAndroid(maskPath),
@@ -447,14 +509,59 @@ class DeepArControllerPlus {
             _deepArPlatformHandler.switchFaceMaskIos(maskPath, _textureId!));
   }
 
-  ///Switch DeepAR with the passed [filter] path from assets, file path or URL
-  Future<String?> switchFilter(String filter) async {
-    final filterPath = await _resolveEffectPath(filter, 'Filter');
+  ///Switch DeepAR with the passed [filter] path from assets, file path or URL.
+  ///Pass `null` or an empty string to remove the current filter.
+  Future<String?> switchFilter(String? filter) async {
+    final String? filterPath = (filter == null || filter.trim().isEmpty)
+        ? null
+        : await _resolveEffectPath(filter, 'Filter');
     return platformRun(
         androidFunction: () =>
             _deepArPlatformHandler.switchFilterAndroid(filterPath),
         iOSFunction: () =>
             _deepArPlatformHandler.switchFilterIos(filterPath, _textureId!));
+  }
+
+  /// Removes the currently active effect from the default `"effect"` slot.
+  Future<String?> clearEffect() => switchEffect(null);
+
+  /// Removes the currently active filter from the `"filters"` slot.
+  Future<String?> clearFilter() => switchFilter(null);
+
+  /// Removes the currently active face mask from the `"mask"` slot.
+  Future<String?> clearFaceMask() => switchFaceMask(null);
+
+  /// Removes all active effects, filters, and face masks.
+  Future<void> clearAllEffects() async {
+    await clearEffect();
+    await clearFilter();
+    await clearFaceMask();
+  }
+
+  /// Sets the intensity of the currently active filter
+  ///
+  /// [intensity] - Float value between 0.0 (no effect) and 1.0 (full effect)
+  /// [filterName] - Optional filter name (defaults to "filters")
+  Future<void> setFilterIntensity(double intensity,
+      {String filterName = "filters"}) async {
+    assert(intensity >= 0.0 && intensity <= 1.0,
+        "Intensity must be between 0.0 and 1.0");
+    await changeParameterFloat(
+      gameObject: filterName,
+      intensity: intensity,
+    );
+  }
+
+  /// Enables or disables the currently active filter
+  ///
+  /// [enabled] - Boolean to enable/disable the filter
+  /// [filterName] - Optional filter name (defaults to "filters")
+  Future<void> setFilterEnabled(bool enabled,
+      {String filterName = "filters"}) async {
+    await changeParameterBool(
+      gameObject: filterName,
+      value: enabled,
+    );
   }
 
   ///Moves the selected game object from its current position in a tree and sets it as a direct child of a target game object.
@@ -466,6 +573,58 @@ class DeepArControllerPlus {
             selectedGameObjectName, targetGameObjectName),
         iOSFunction: () => _deepArPlatformHandler.moveGameObjectIos(
             _textureId!, selectedGameObjectName, targetGameObjectName));
+  }
+
+  /// Changes filter intensity (float parameter)
+  ///
+  /// This is a convenience method for adjusting filter intensity values.
+  /// [gameObject] - The name of the filter/effect object
+  /// [intensity] - Float value typically between 0.0 and 1.0
+  /// [component] - Optional component name (defaults to empty string)
+  /// [parameter] - Optional parameter name (defaults to "intensity")
+  /// [fallbackCombinations] - Optional list of alternative parameter combinations to try
+  Future<void> changeParameterFloat({
+    required String gameObject,
+    required double intensity,
+    String component = "",
+    String parameter = "intensity",
+    List<Map<String, String>>? fallbackCombinations,
+  }) async {
+    assert(isInitialized, "DeepAR controller isn't initialized yet");
+
+    await changeParameterWithFallback(
+      gameObject: gameObject,
+      component: component,
+      parameter: parameter,
+      newParameter: intensity,
+      fallbackCombinations: fallbackCombinations,
+    );
+  }
+
+  /// Changes filter boolean parameter
+  ///
+  /// This is a convenience method for toggling filter boolean values.
+  /// [gameObject] - The name of the filter/effect object
+  /// [value] - Boolean value to set
+  /// [component] - Optional component name (defaults to empty string)
+  /// [parameter] - Optional parameter name (defaults to "enabled")
+  /// [fallbackCombinations] - Optional list of alternative parameter combinations to try
+  Future<void> changeParameterBool({
+    required String gameObject,
+    required bool value,
+    String component = "",
+    String parameter = "enabled",
+    List<Map<String, String>>? fallbackCombinations,
+  }) async {
+    assert(isInitialized, "DeepAR controller isn't initialized yet");
+
+    await changeParameterWithFallback(
+      gameObject: gameObject,
+      component: component,
+      parameter: parameter,
+      newParameter: value,
+      fallbackCombinations: fallbackCombinations,
+    );
   }
 
   ///Changes a node or component newParameter.
@@ -510,6 +669,56 @@ class DeepArControllerPlus {
       log("Invalid datatype passed in newParameter");
       throw ("Invalid field newParameter. Please refer docs to pass correct value.");
     }
+  }
+
+  /// Changes a parameter with fallback combinations if the primary attempt fails
+  ///
+  /// This method tries the primary parameter combination first, then falls back
+  /// to alternative combinations if the primary one fails.
+  /// [fallbackCombinations] - List of maps with 'gameObject', 'component', 'parameter' keys
+  Future<void> changeParameterWithFallback({
+    required String gameObject,
+    required String component,
+    required String parameter,
+    required dynamic newParameter,
+    List<Map<String, String>>? fallbackCombinations,
+  }) async {
+    // Try the primary combination first
+    try {
+      await changeParameter(
+        gameObject: gameObject,
+        component: component,
+        parameter: parameter,
+        newParameter: newParameter,
+      );
+      log("Parameter changed successfully: $gameObject.$component.$parameter = $newParameter");
+      return;
+    } catch (e) {
+      log("Primary parameter combination failed: $gameObject.$component.$parameter - $e");
+    }
+
+    // Try fallback combinations if provided
+    if (fallbackCombinations != null) {
+      for (int i = 0; i < fallbackCombinations.length; i++) {
+        final combination = fallbackCombinations[i];
+        try {
+          await changeParameter(
+            gameObject: combination['gameObject'] ?? gameObject,
+            component: combination['component'] ?? component,
+            parameter: combination['parameter'] ?? parameter,
+            newParameter: newParameter,
+          );
+          log("Parameter changed with fallback ${i + 1}: ${combination['gameObject']}.${combination['component']}.${combination['parameter']} = $newParameter");
+          return;
+        } catch (e) {
+          log("Fallback ${i + 1} failed: ${combination['gameObject']}.${combination['component']}.${combination['parameter']} - $e");
+        }
+      }
+    }
+
+    // If all attempts failed, throw an error
+    throw Exception(
+        "Failed to change parameter $gameObject.$component.$parameter with value $newParameter. All fallback combinations also failed.");
   }
 
   ///Flips Camera and return the current direction
@@ -567,6 +776,61 @@ class DeepArControllerPlus {
             _deepArPlatformHandler.showCollidersIos(_textureId!, enabled));
   }
 
+  /// Pauses the camera feed and DeepAR rendering without releasing resources.
+  Future<bool> pause() async {
+    if (_isPaused) return true;
+    final result = await platformRun(
+      androidFunction: _deepArPlatformHandler.pauseAndroid,
+      iOSFunction: () => _deepArPlatformHandler.pauseIos(_textureId!),
+    );
+    if (result) {
+      _isPaused = true;
+    }
+    return result;
+  }
+
+  /// Resumes the camera feed and DeepAR rendering after [pause].
+  Future<bool> resume() async {
+    if (!_isPaused) return true;
+    final result = await platformRun(
+      androidFunction: _deepArPlatformHandler.resumeAndroid,
+      iOSFunction: () => _deepArPlatformHandler.resumeIos(_textureId!),
+    );
+    if (result) {
+      _isPaused = false;
+    }
+    return result;
+  }
+
+  /// Stream of processed DeepAR video frames when [startFrameCapture] is active.
+  ///
+  /// Useful for pushing AR-filtered frames to external video SDKs such as Agora.
+  Stream<DeepArVideoFrame> get frameStream => _deepArPlatformHandler.frameStream
+      .map((data) => DeepArVideoFrame.fromMap(data));
+
+  /// Starts capturing processed AR frames on [frameStream].
+  Future<bool> startFrameCapture({int? width, int? height}) async {
+    return platformRun(
+      androidFunction: () => _deepArPlatformHandler.startFrameCaptureAndroid(
+        width: width,
+        height: height,
+      ),
+      iOSFunction: () => _deepArPlatformHandler.startFrameCaptureIos(
+        _textureId!,
+        width: width,
+        height: height,
+      ),
+    );
+  }
+
+  /// Stops capturing processed AR frames.
+  Future<bool> stopFrameCapture() async {
+    return platformRun(
+      androidFunction: _deepArPlatformHandler.stopFrameCaptureAndroid,
+      iOSFunction: () => _deepArPlatformHandler.stopFrameCaptureIos(_textureId!),
+    );
+  }
+
   ///Releases all resources required by DeepAR.
   Future<void> destroy() async {
     // Prevent concurrent destroy operations
@@ -599,11 +863,42 @@ class DeepArControllerPlus {
     }
   }
 
+  /// Process a static image with DeepAR effects
+  ///
+  /// This allows you to apply DeepAR effects to a static image instead of the camera feed
+  /// [imagePath] is the path to the image file to process
+  /// [outputPath] is the path where the processed image will be saved (optional)
+  /// Returns the path to the processed image file
+  Future<String?> processStaticImage({
+    required String imagePath,
+    String? outputPath,
+  }) async {
+    assert(isInitialized, "DeepAR controller isn't initialized yet");
+
+    // If no output path is provided, create one in the temp directory
+    outputPath ??=
+        '${Directory.systemTemp.path}/deepar_processed_${DateTime.now().millisecondsSinceEpoch}.jpg';
+
+    return platformRun(
+      androidFunction: () => _deepArPlatformHandler.processStaticImageAndroid(
+        imagePath: imagePath,
+        outputPath: outputPath!,
+      ),
+      iOSFunction: () => _deepArPlatformHandler.processStaticImageIos(
+        textureId: _textureId!,
+        imagePath: imagePath,
+        outputPath: outputPath!,
+      ),
+    );
+  }
+
   /// Resets the internal state of the controller
   void _resetState() {
     _textureId = null;
     _isRecording = false;
+    _isPaused = false;
     _flashState = false;
+    _isFaceVisible = false;
     _cameraDirection = CameraDirection.front;
     // Don't reset _imageSize and _aspectRatio as they depend on resolution
     // which doesn't change between initializations
@@ -613,6 +908,15 @@ class DeepArControllerPlus {
   void _setNativeListenerIos() {
     try {
       _deepArPlatformHandler.setListenerIos(_textureId!);
+
+      // Set up face visibility callback
+      DeepArPlatformHandler.onFaceVisibilityChanged = (isVisible) {
+        if (_isFaceVisible != isVisible) {
+          _isFaceVisible = isVisible;
+          onFaceVisibilityChanged?.call(isVisible);
+          log("Face visibility changed: $isVisible");
+        }
+      };
     } catch (e) {
       log("Exception while setting iOS response listener, won't be able to notify flutter once files are available");
       log("Error $e");

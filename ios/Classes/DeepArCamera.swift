@@ -57,21 +57,29 @@ class DeepARCameraFactory: NSObject, FlutterPlatformViewFactory {
 }
 
 
-class DeepARCameraView: NSObject, FlutterPlatformView, DeepARDelegate {
+class DeepARCameraView: NSObject, FlutterPlatformView, DeepARDelegate, FlutterStreamHandler {
+    // Face detection state
+    private var isFaceVisible: Bool = false
     private var isRecordingInProcess: Bool = false
+    private var isDestroyed: Bool = false
+    private var isShuttingDown: Bool = false
+    private var isPaused: Bool = false
+    private var isFrameCaptureActive: Bool = false
 
-    private var deepAR: DeepAR!
-    private var cameraController: CameraController!
-    private var arView: UIView!
-    private var frame:CGRect!
+    private var deepAR: DeepAR?
+    private var cameraController: CameraController?
+    private var arView: UIView?
+    private var frame: CGRect!
 
+    private var pictureQuality: PictureQuality!
+    private var licenseKey: String!
+    private var videoFilePath: String!
+    private var screenshotFilePath: String!
 
-    private var pictureQuality:PictureQuality!
-    private var licenseKey:String!
-    private var videoFilePath:String!
-    private var screenshotFilePath:String!
-
-    private var channel:FlutterMethodChannel!
+    private var channel: FlutterMethodChannel?
+    private var frameEventChannel: FlutterEventChannel?
+    private var frameEventSink: FlutterEventSink?
+    private var shutdownResult: FlutterResult?
     private var registrar: FlutterPluginRegistrar!
 
     init(
@@ -89,33 +97,81 @@ class DeepARCameraView: NSObject, FlutterPlatformView, DeepARDelegate {
             self.pictureQuality = PictureQuality.init(rawValue: dict["resolution"] as? String ?? "medium")
         }
         channel = FlutterMethodChannel(name: "deep_ar/view/" + String(viewId), binaryMessenger: messenger!);
-        channel.setMethodCallHandler(methodHandler);
+        channel?.setMethodCallHandler(methodHandler);
+        frameEventChannel = FlutterEventChannel(name: "deep_ar/frames", binaryMessenger: messenger!)
+        frameEventChannel?.setStreamHandler(self)
         createNativeView()
     }
 
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+        if !isDestroyed && !isShuttingDown {
+            cameraController?.deepAR = nil
+            cameraController?.stopCamera()
+            deepAR?.delegate = nil
+            deepAR?.shutdown()
+        }
+    }
 
+    func onListen(withArguments arguments: Any?, eventSink events: @escaping FlutterEventSink) -> FlutterError? {
+        frameEventSink = events
+        return nil
+    }
+
+    func onCancel(withArguments arguments: Any?) -> FlutterError? {
+        frameEventSink = nil
+        return nil
+    }
+
+    private func isClearPath(_ path: String?) -> Bool {
+        guard let p = path?.trimmingCharacters(in: .whitespacesAndNewlines), !p.isEmpty else {
+            return true
+        }
+        return p.lowercased() == "null" || p.lowercased() == "none"
+    }
 
     func methodHandler(_ call: FlutterMethodCall, result: @escaping FlutterResult){
+        if isDestroyed || isShuttingDown {
+            if call.method == "destroy" {
+                result("SHUTDOWN")
+            } else {
+                result(FlutterError(code: "DESTROYED", message: "DeepAR camera view has been destroyed", details: nil))
+            }
+            return
+        }
+
+        guard let deepAR = self.deepAR else {
+            result(FlutterError(code: "NOT_INITIALIZED", message: "DeepAR is not initialized", details: nil))
+            return
+        }
+
         let args = call.arguments as? [String : Any]
         switch call.method{
         case "switch_effect":
-            guard let effect = args?["effect"] as? String else {
-                result(FlutterError(code: "MISSING_PARAM", message: "Missing effect parameter", details: nil))
+            let effect = args?["effect"] as? String
+            if isClearPath(effect) {
+                deepAR.switchEffect(withSlot: "effect", path: nil)
+                result("Effect cleared")
                 return
             }
 
-            print("iOS switchEffect called with path: \(effect)")
+            guard let effectPath = effect else {
+                result("Effect cleared")
+                return
+            }
+
+            print("iOS switchEffect called with path: \(effectPath)")
 
             // Check if it's a file path
-            if FileManager.default.fileExists(atPath: effect) {
-                print("iOS: Loading effect from file path: \(effect)")
-                deepAR.switchEffect(withSlot: "effect", path: effect)
+            if FileManager.default.fileExists(atPath: effectPath) {
+                print("iOS: Loading effect from file path: \(effectPath)")
+                deepAR.switchEffect(withSlot: "effect", path: effectPath)
                 result("Effect loaded from file path")
                 return
             }
 
             // Try as asset
-            if let key = registrar?.lookupKey(forAsset: effect) {
+            if let key = registrar?.lookupKey(forAsset: effectPath) {
                 if let path = Bundle.main.path(forResource: key, ofType: nil) {
                     print("iOS: Loading effect from asset: \(path)")
                     deepAR.switchEffect(withSlot: "effect", path: path)
@@ -127,30 +183,38 @@ class DeepARCameraView: NSObject, FlutterPlatformView, DeepARDelegate {
             }
 
             // If we get here, the effect couldn't be loaded
-            print("iOS: Failed to load effect: \(effect)")
-            result(FlutterError(code: "EFFECT_NOT_FOUND", message: "Effect not found: \(effect)", details: nil))
+            print("iOS: Failed to load effect: \(effectPath)")
+            result(FlutterError(code: "EFFECT_NOT_FOUND", message: "Effect not found: \(effectPath)", details: nil))
 
         case "switch_face_mask":
-            let mask:String = args?["effect"] as! String
-            // Check if it's a file path
-            if FileManager.default.fileExists(atPath: mask) {
-                deepAR.switchEffect(withSlot: "mask", path: mask)
-            } else {
+            let mask = args?["effect"] as? String
+            if isClearPath(mask) {
+                deepAR.switchEffect(withSlot: "mask", path: nil)
+                result("Face mask cleared")
+                return
+            }
+            if let maskPath = mask, FileManager.default.fileExists(atPath: maskPath) {
+                deepAR.switchEffect(withSlot: "mask", path: maskPath)
+            } else if let maskPath = mask {
                 // Try as asset
-                let key = registrar?.lookupKey(forAsset: mask)
+                let key = registrar?.lookupKey(forAsset: maskPath)
                 let path = Bundle.main.path(forResource: key, ofType: nil)
                 deepAR.switchEffect(withSlot: "mask", path: path)
             }
             result("switchFaceMask called successfully")
 
         case "switch_filter":
-            let filter:String = args?["effect"] as! String
-            // Check if it's a file path
-            if FileManager.default.fileExists(atPath: filter) {
-                deepAR.switchEffect(withSlot: "filters", path: filter)
-            } else {
+            let filter = args?["effect"] as? String
+            if isClearPath(filter) {
+                deepAR.switchEffect(withSlot: "filters", path: nil)
+                result("Filter cleared")
+                return
+            }
+            if let filterPath = filter, FileManager.default.fileExists(atPath: filterPath) {
+                deepAR.switchEffect(withSlot: "filters", path: filterPath)
+            } else if let filterPath = filter {
                 // Try as asset
-                let key = registrar?.lookupKey(forAsset: filter)
+                let key = registrar?.lookupKey(forAsset: filterPath)
                 let path = Bundle.main.path(forResource: key, ofType: nil)
                 deepAR.switchEffect(withSlot: "filters", path: path)
             }
@@ -158,19 +222,26 @@ class DeepARCameraView: NSObject, FlutterPlatformView, DeepARDelegate {
 
         case "switchEffectWithSlot":
             let slot:String = args?["slot"] as! String
-            let path:String = args?["path"] as! String
-            let face = args?["face"] as! Int
+            let path = args?["path"] as? String
+            let face = args?["face"] as? Int ?? 0
             let targetGameObject = args?["targetGameObject"] as? String
             let isGameTargetEmpty = String.isNilOrEmpty(string: targetGameObject)
 
+            if isClearPath(path) {
+                deepAR.switchEffect(withSlot: slot, path: nil, face: face)
+                result("Effect cleared")
+                return
+            }
+
             // Check if it's a file path
+            let rawPath = path!
             let effectPath: String
-            if FileManager.default.fileExists(atPath: path) {
-                effectPath = path
+            if FileManager.default.fileExists(atPath: rawPath) {
+                effectPath = rawPath
             } else {
                 // Try as asset
-                let key = registrar?.lookupKey(forAsset: path)
-                effectPath = Bundle.main.path(forResource: key, ofType: nil) ?? path
+                let key = registrar?.lookupKey(forAsset: rawPath)
+                effectPath = Bundle.main.path(forResource: key, ofType: nil) ?? rawPath
             }
 
             if !isGameTargetEmpty {
@@ -193,8 +264,36 @@ class DeepARCameraView: NSObject, FlutterPlatformView, DeepARDelegate {
             deepAR.takeScreenshot()
             result("SCREENSHOT_TRIGGERED");
         case "flip_camera":
-            cameraController.position = cameraController.position == .back ? .front : .back
+            if let cam = cameraController {
+                cam.position = cam.position == .back ? .front : .back
+            }
             result(true);
+        case "pauseCamera":
+            if !isPaused {
+                cameraController?.stopCamera()
+                deepAR.pause()
+                isPaused = true
+            }
+            result(true)
+        case "resumeCamera":
+            if isPaused {
+                deepAR.resume()
+                cameraController?.startCamera()
+                isPaused = false
+            }
+            result(true)
+        case "start_frame_capture":
+            let width = args?["width"] as? Int ?? Int(deepAR.renderingResolution.width)
+            let height = args?["height"] as? Int ?? Int(deepAR.renderingResolution.height)
+            let captureWidth = width > 0 ? width : 720
+            let captureHeight = height > 0 ? height : 1280
+            isFrameCaptureActive = true
+            deepAR.startCapture(withOutputWidth: captureWidth, outputHeight: captureHeight, subframe: CGRect(x: 0, y: 0, width: 1, height: 1))
+            result(true)
+        case "stop_frame_capture":
+            isFrameCaptureActive = false
+            deepAR.stopCapture()
+            result(true)
         case "toggle_flash":
             let isFlash:Bool = toggleFlash()
             result(isFlash);
@@ -252,43 +351,99 @@ class DeepARCameraView: NSObject, FlutterPlatformView, DeepARDelegate {
 
             result("changeParameter called successfully")
 
+        case "process_static_image":
+            guard let imagePath = args?["image_path"] as? String,
+                  let outputPath = args?["output_path"] as? String else {
+                result(FlutterError(code: "MISSING_PARAMS", message: "Missing image_path or output_path", details: nil))
+                return
+            }
+
+            processStaticImage(imagePath: imagePath, outputPath: outputPath) { success, error in
+                if success {
+                    result(outputPath)
+                } else {
+                    result(FlutterError(code: "PROCESSING_ERROR", message: error ?? "Unknown error", details: nil))
+                }
+            }
+
         case "destroy":
-            cameraController.stopCamera()
+            print("iOS: Destroying DeepAR camera view")
+            isShuttingDown = true
+            NotificationCenter.default.removeObserver(self)
+
+            if isFrameCaptureActive {
+                isFrameCaptureActive = false
+                deepAR.stopCapture()
+            }
+
+            if isRecordingInProcess {
+                isRecordingInProcess = false
+                deepAR.finishVideoRecording()
+            }
+
+            // Detach DeepAR from camera controller and stop camera before shutdown
+            cameraController?.deepAR = nil
+            cameraController?.stopCamera()
+
+            shutdownResult = result
             deepAR.shutdown()
-            result("SHUTDOWN");
+
+            // Fallback in case didFinishShutdown delegate does not fire
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+                self?.completeShutdown()
+            }
+            return // Early return; result is resolved in completeShutdown()
         default:
             result("No platform method found")
         }
 
     }
 
+    private func completeShutdown() {
+        guard !isDestroyed else { return }
+        isDestroyed = true
+        isShuttingDown = false
+        deepAR?.delegate = nil
+        deepAR = nil
+        cameraController = nil
+        channel?.setMethodCallHandler(nil)
+        frameEventChannel?.setStreamHandler(nil)
+        frameEventSink = nil
+        if let pendingResult = shutdownResult {
+            shutdownResult = nil
+            pendingResult("SHUTDOWN")
+        }
+        print("iOS: DeepAR shutdown completed")
+    }
+
     func view() -> UIView {
-        return arView
+        return arView ?? UIView()
     }
 
     func createNativeView(){
-        self.deepAR = DeepAR()
-        self.deepAR.delegate = self
-        self.deepAR.setLicenseKey(licenseKey)
+        let instance = DeepAR()
+        self.deepAR = instance
+        instance.delegate = self
+        instance.setLicenseKey(licenseKey)
 
-        cameraController = CameraController()
+        guard let controller = CameraController() else { return }
+        self.cameraController = controller
 
-        cameraController.preset = presetForPictureQuality(pictureQuality: pictureQuality);
-        cameraController.videoOrientation = .portrait;
-        cameraController.deepAR = self.deepAR
-        self.deepAR.videoRecordingWarmupEnabled = false;
+        controller.preset = presetForPictureQuality(pictureQuality: pictureQuality);
+        controller.videoOrientation = .portrait;
+        controller.deepAR = instance
+        instance.videoRecordingWarmupEnabled = false;
 
+        instance.changeLiveMode(true);
 
-        deepAR.changeLiveMode(true);
-
-        self.arView = self.deepAR.createARView(withFrame: self.frame)
-        cameraController.startCamera()
+        self.arView = instance.createARView(withFrame: self.frame)
+        controller.startCamera()
 
         NotificationCenter.default.addObserver(self, selector: #selector(orientationDidChange), name: UIDevice.orientationDidChangeNotification, object: nil)
     }
 
     func toggleFlash() -> Bool {
-        if cameraController.position == .front {
+        if cameraController?.position == .front {
             // Prevent flash when front camera is on
             return false
         }
@@ -324,6 +479,7 @@ class DeepARCameraView: NSObject, FlutterPlatformView, DeepARDelegate {
 
 
     func startRecordingVideo(){
+        guard let deepAR = self.deepAR else { return }
         let width: Int32 = Int32(deepAR.renderingResolution.width)
         let height: Int32 =  Int32(deepAR.renderingResolution.height)
 
@@ -332,7 +488,8 @@ class DeepARCameraView: NSObject, FlutterPlatformView, DeepARDelegate {
     }
 
     func finishRecordingVideo(){
-        deepAR.finishVideoRecording();
+        isRecordingInProcess = false
+        deepAR?.finishVideoRecording();
     }
 
     func didFinishPreparingForVideoRecording() {
@@ -358,6 +515,66 @@ class DeepARCameraView: NSObject, FlutterPlatformView, DeepARDelegate {
 
     func didFinishShutdown (){
         NSLog("didFinishShutdown!!!!!")
+        DispatchQueue.main.async { [weak self] in
+            self?.completeShutdown()
+        }
+    }
+
+    func frameAvailable(_ sampleBuffer: CMSampleBuffer!) {
+        guard isFrameCaptureActive,
+              let sink = frameEventSink,
+              let sampleBuffer = sampleBuffer,
+              let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else {
+            return
+        }
+
+        CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
+
+        guard let baseAddress = CVPixelBufferGetBaseAddress(pixelBuffer) else { return }
+        let width = CVPixelBufferGetWidth(pixelBuffer)
+        let height = CVPixelBufferGetHeight(pixelBuffer)
+        let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
+        let tightBytesPerRow = width * 4
+
+        let data: Data
+        if bytesPerRow == tightBytesPerRow {
+            data = Data(bytes: baseAddress, count: tightBytesPerRow * height)
+        } else {
+            var packed = Data(capacity: tightBytesPerRow * height)
+            for row in 0..<height {
+                let rowPtr = baseAddress.advanced(by: row * bytesPerRow)
+                packed.append(rowPtr.assumingMemoryBound(to: UInt8.self), count: tightBytesPerRow)
+            }
+            data = packed
+        }
+
+        let payload: [String: Any] = [
+            "bytes": FlutterStandardTypedData(bytes: data),
+            "width": width,
+            "height": height,
+            "rotation": 0,
+            "format": "bgra",
+            "timestamp": Int(Date().timeIntervalSince1970 * 1000)
+        ]
+
+        DispatchQueue.main.async {
+            sink(payload)
+        }
+    }
+
+    func faceVisiblityDidChange(_ faceVisible: Bool) {
+        NSLog("Face visibility changed: \(faceVisible)")
+
+        // Only notify Flutter if the state has changed
+        if isFaceVisible != faceVisible {
+            isFaceVisible = faceVisible
+
+            // Notify Flutter about face visibility change
+            var map = [String: Any]()
+            map["is_visible"] = faceVisible
+            channel?.invokeMethod("on_face_visibility_changed", arguments: map)
+        }
     }
 
     func didTakeScreenshot(_ screenshot: UIImage!) {
@@ -405,7 +622,7 @@ class DeepARCameraView: NSObject, FlutterPlatformView, DeepARDelegate {
             map["file_path"] = videoFilePath
         }
 
-        channel.invokeMethod("on_video_result", arguments: map)
+        channel?.invokeMethod("on_video_result", arguments: map)
     }
     func screenshotResult(callerResponse: DeepArResponse, message: String) {
         var map = [String : String]()
@@ -415,7 +632,7 @@ class DeepARCameraView: NSObject, FlutterPlatformView, DeepARDelegate {
             map["file_path"] = screenshotFilePath
         }
 
-        channel.invokeMethod("on_screenshot_result", arguments: map)
+        channel?.invokeMethod("on_screenshot_result", arguments: map)
     }
 
     @objc
@@ -423,19 +640,157 @@ class DeepARCameraView: NSObject, FlutterPlatformView, DeepARDelegate {
         guard let orientation = UIApplication.shared.windows.first?.windowScene?.interfaceOrientation else { return }
         switch orientation {
         case .landscapeLeft:
-            cameraController.videoOrientation = .landscapeLeft
+            cameraController?.videoOrientation = .landscapeLeft
             break
         case .landscapeRight:
-            cameraController.videoOrientation = .landscapeRight
+            cameraController?.videoOrientation = .landscapeRight
             break
         case .portrait:
-            cameraController.videoOrientation = .portrait
+            cameraController?.videoOrientation = .portrait
             break
         case .portraitUpsideDown:
-            cameraController.videoOrientation = .portraitUpsideDown
+            cameraController?.videoOrientation = .portraitUpsideDown
         default:
             break
         }
+    }
 
+    /// Process a static image with DeepAR effects
+    /// - Parameters:
+    ///   - imagePath: Path to the input image file
+    ///   - outputPath: Path where the processed image will be saved
+    ///   - completion: Callback with success status and error message if any
+    private func processStaticImage(imagePath: String, outputPath: String, completion: @escaping (Bool, String?) -> Void) {
+        guard let deepAR = self.deepAR else {
+            completion(false, "DeepAR is not initialized")
+            return
+        }
+
+        // Check if the input file exists
+        guard FileManager.default.fileExists(atPath: imagePath) else {
+            completion(false, "Input image file not found at path: \(imagePath)")
+            return
+        }
+
+        // Load the image
+        guard let image = UIImage(contentsOfFile: imagePath) else {
+            completion(false, "Failed to load image from path: \(imagePath)")
+            return
+        }
+
+        // Convert UIImage to CVPixelBuffer
+        guard let pixelBuffer = image.pixelBuffer() else {
+            completion(false, "Failed to convert image to pixel buffer")
+            return
+        }
+
+        // Save current camera state
+        let wasLiveMode = !isPaused
+
+        // Switch to non-live mode for processing static images
+        deepAR.changeLiveMode(false)
+
+        // Process the image
+        deepAR.processFrame(pixelBuffer, mirror: false)
+
+        // Take screenshot of the processed image
+        deepAR.takeScreenshot()
+
+        // Set up a completion handler for the screenshot
+        let originalDelegate = deepAR.delegate
+        deepAR.delegate = nil
+
+        // Create a temporary delegate to handle the screenshot
+        let tempDelegate = TempScreenshotDelegate { [weak self] screenshot in
+            // Save the processed image
+            if let data = screenshot.pngData() {
+                do {
+                    let url = URL(fileURLWithPath: outputPath)
+                    try data.write(to: url)
+
+                    // Restore original state
+                    self?.deepAR?.changeLiveMode(wasLiveMode)
+                    self?.deepAR?.delegate = originalDelegate
+
+                    completion(true, nil)
+                } catch {
+                    self?.deepAR?.changeLiveMode(wasLiveMode)
+                    self?.deepAR?.delegate = originalDelegate
+                    completion(false, "Failed to save processed image: \(error.localizedDescription)")
+                }
+            } else {
+                self?.deepAR?.changeLiveMode(wasLiveMode)
+                self?.deepAR?.delegate = originalDelegate
+                completion(false, "Failed to convert processed image to data")
+            }
+        }
+
+        deepAR.delegate = tempDelegate
+    }
+}
+
+/// Temporary delegate to handle screenshot callback
+class TempScreenshotDelegate: NSObject, DeepARDelegate {
+    private let screenshotCallback: (UIImage) -> Void
+
+    init(screenshotCallback: @escaping (UIImage) -> Void) {
+        self.screenshotCallback = screenshotCallback
+        super.init()
+    }
+
+    func didTakeScreenshot(_ screenshot: UIImage!) {
+        screenshotCallback(screenshot)
+    }
+}
+
+/// Extension to convert UIImage to CVPixelBuffer
+extension UIImage {
+    func pixelBuffer() -> CVPixelBuffer? {
+        let width = Int(self.size.width)
+        let height = Int(self.size.height)
+
+        let attributes = [
+            kCVPixelBufferCGImageCompatibilityKey: kCFBooleanTrue,
+            kCVPixelBufferCGBitmapContextCompatibilityKey: kCFBooleanTrue
+        ] as CFDictionary
+
+        var pixelBuffer: CVPixelBuffer?
+        let status = CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            width,
+            height,
+            kCVPixelFormatType_32ARGB,
+            attributes,
+            &pixelBuffer
+        )
+
+        guard status == kCVReturnSuccess, let buffer = pixelBuffer else {
+            return nil
+        }
+
+        CVPixelBufferLockBaseAddress(buffer, CVPixelBufferLockFlags(rawValue: 0))
+        let pixelData = CVPixelBufferGetBaseAddress(buffer)
+
+        let rgbColorSpace = CGColorSpaceCreateDeviceRGB()
+        let context = CGContext(
+            data: pixelData,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: CVPixelBufferGetBytesPerRow(buffer),
+            space: rgbColorSpace,
+            bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue
+        )
+
+        context?.translateBy(x: 0, y: CGFloat(height))
+        context?.scaleBy(x: 1, y: -1)
+
+        UIGraphicsPushContext(context!)
+        self.draw(in: CGRect(x: 0, y: 0, width: width, height: height))
+        UIGraphicsPopContext()
+
+        CVPixelBufferUnlockBaseAddress(buffer, CVPixelBufferLockFlags(rawValue: 0))
+
+        return buffer
     }
 }

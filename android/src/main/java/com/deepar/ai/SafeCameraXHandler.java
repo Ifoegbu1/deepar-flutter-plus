@@ -1,7 +1,7 @@
 package com.deepar.ai;
 
 import android.app.Activity;
-import android.content.pm.ActivityInfo;
+import android.content.res.Configuration;
 import android.graphics.ImageFormat;
 import android.media.Image;
 import android.util.Log;
@@ -12,6 +12,8 @@ import androidx.camera.core.CameraSelector;
 import androidx.camera.core.ImageAnalysis;
 import androidx.camera.core.ImageProxy;
 import androidx.camera.core.TorchState;
+import androidx.camera.core.resolutionselector.ResolutionSelector;
+import androidx.camera.core.resolutionselector.ResolutionStrategy;
 import androidx.camera.lifecycle.ProcessCameraProvider;
 import androidx.core.content.ContextCompat;
 import androidx.lifecycle.LifecycleOwner;
@@ -22,6 +24,8 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import ai.deepar.ar.CameraResolutionPreset;
@@ -57,6 +61,7 @@ public class SafeCameraXHandler implements MethodChannel.MethodCallHandler {
     // Added for safety
     private final AtomicBoolean isDestroyed = new AtomicBoolean(false);
     private final AtomicBoolean isCameraStarted = new AtomicBoolean(false);
+    private final ExecutorService cameraExecutor = Executors.newSingleThreadExecutor();
 
     @Override
     public void onMethodCall(@NonNull MethodCall call, @NonNull MethodChannel.Result result) {
@@ -76,6 +81,14 @@ public class SafeCameraXHandler implements MethodChannel.MethodCallHandler {
                 case "destroy":
                     destroy();
                     result.success("SHUTDOWN");
+                    break;
+                case "pauseCamera":
+                    pauseCamera();
+                    result.success(true);
+                    break;
+                case "resumeCamera":
+                    resumeCamera();
+                    result.success(true);
                     break;
                 default:
                     result.notImplemented();
@@ -149,7 +162,7 @@ public class SafeCameraXHandler implements MethodChannel.MethodCallHandler {
         int width;
         int height;
         int orientation = getScreenOrientation();
-        if (orientation == ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE || orientation == ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE) {
+        if (orientation == Configuration.ORIENTATION_LANDSCAPE) {
             width = resolutionPreset.getWidth();
             height = resolutionPreset.getHeight();
         } else {
@@ -198,46 +211,108 @@ public class SafeCameraXHandler implements MethodChannel.MethodCallHandler {
 
                         try {
                             Image img = image.getImage();
-                            if (img == null || img.getFormat() != ImageFormat.YUV_420_888) {
+                            if (img == null || img.getFormat() != ImageFormat.YUV_420_888 || buffers == null) {
                                 image.close();
                                 return;
                             }
 
-                            ByteBuffer yBuffer = img.getPlanes()[0].getBuffer();
-                            ByteBuffer uBuffer = img.getPlanes()[1].getBuffer();
-                            ByteBuffer vBuffer = img.getPlanes()[2].getBuffer();
+                            int imgWidth = img.getWidth();
+                            int imgHeight = img.getHeight();
+                            Image.Plane yPlane = img.getPlanes()[0];
+                            Image.Plane uPlane = img.getPlanes()[1];
+                            Image.Plane vPlane = img.getPlanes()[2];
 
-                            int ySize = yBuffer.remaining();
-                            int uSize = uBuffer.remaining();
-                            int vSize = vBuffer.remaining();
+                            ByteBuffer yBuffer = yPlane.getBuffer();
+                            ByteBuffer uBuffer = uPlane.getBuffer();
+                            ByteBuffer vBuffer = vPlane.getBuffer();
 
-                            if (buffers[currentBuffer].capacity() < ySize + uSize + vSize) {
-                                Log.e(TAG, "Buffer too small");
-                                image.close();
-                                return;
+                            int yRowStride = yPlane.getRowStride();
+                            int uRowStride = uPlane.getRowStride();
+                            int vRowStride = vPlane.getRowStride();
+                            int uPixelStride = uPlane.getPixelStride();
+                            int vPixelStride = vPlane.getPixelStride();
+
+                            boolean isTightlyPacked = (yRowStride == imgWidth)
+                                    && (vRowStride == uRowStride)
+                                    && (vPixelStride == 2 ? vRowStride == imgWidth : vRowStride == imgWidth / 2);
+
+                            DeepARImageFormat deepARFormat;
+                            int outputPixelStride;
+
+                            if (isTightlyPacked) {
+                                int ySize = yBuffer.remaining();
+                                int uSize = uBuffer.remaining();
+                                int vSize = vBuffer.remaining();
+
+                                if (buffers[currentBuffer].capacity() < ySize + uSize + vSize) {
+                                    Log.e(TAG, "Buffer too small");
+                                    image.close();
+                                    return;
+                                }
+
+                                byte[] byteData = new byte[ySize + uSize + vSize];
+                                yBuffer.get(byteData, 0, ySize);
+                                vBuffer.get(byteData, ySize, vSize);
+                                uBuffer.get(byteData, ySize + vSize, uSize);
+
+                                buffers[currentBuffer].position(0);
+                                buffers[currentBuffer].put(byteData);
+                                buffers[currentBuffer].position(0);
+
+                                deepARFormat = DeepARImageFormat.YUV_420_888;
+                                outputPixelStride = vPixelStride;
+                            } else {
+                                // Pack row-by-row into tight NV21 to handle devices with rowStride padding (e.g. Xiaomi/Qualcomm)
+                                int nv21Size = imgWidth * imgHeight * 3 / 2;
+                                if (buffers[currentBuffer].capacity() < nv21Size) {
+                                    Log.e(TAG, "Buffer too small for NV21");
+                                    image.close();
+                                    return;
+                                }
+
+                                byte[] nv21 = new byte[nv21Size];
+                                int pos = 0;
+
+                                // Copy Y plane
+                                if (yRowStride == imgWidth) {
+                                    yBuffer.get(nv21, 0, imgWidth * imgHeight);
+                                    pos = imgWidth * imgHeight;
+                                } else {
+                                    for (int row = 0; row < imgHeight; row++) {
+                                        yBuffer.position(row * yRowStride);
+                                        yBuffer.get(nv21, pos, imgWidth);
+                                        pos += imgWidth;
+                                    }
+                                }
+
+                                // Interleave V and U planes into NV21
+                                int chromaHeight = imgHeight / 2;
+                                int chromaWidth = imgWidth / 2;
+                                for (int row = 0; row < chromaHeight; row++) {
+                                    int vRowStart = row * vRowStride;
+                                    int uRowStart = row * uRowStride;
+                                    for (int col = 0; col < chromaWidth; col++) {
+                                        nv21[pos++] = vBuffer.get(vRowStart + col * vPixelStride);
+                                        nv21[pos++] = uBuffer.get(uRowStart + col * uPixelStride);
+                                    }
+                                }
+
+                                buffers[currentBuffer].position(0);
+                                buffers[currentBuffer].put(nv21);
+                                buffers[currentBuffer].position(0);
+
+                                deepARFormat = DeepARImageFormat.YUV_NV21;
+                                outputPixelStride = 1;
                             }
-
-                            // Create a temporary byte array to handle the YUV data with U and V swapped
-                            byte[] byteData = new byte[ySize + uSize + vSize];
-
-                            // U and V need to be swapped for proper color processing
-                            yBuffer.get(byteData, 0, ySize);
-                            vBuffer.get(byteData, ySize, vSize);          // Note: V comes before U
-                            uBuffer.get(byteData, ySize + vSize, uSize);  // This is the correct YUV order
-
-                            // Reset buffer position and put the properly ordered data
-                            buffers[currentBuffer].position(0);
-                            buffers[currentBuffer].put(byteData);
-                            buffers[currentBuffer].position(0);
 
                             if (deepAR != null && !isDestroyed.get()) {
                                 try {
                                     deepAR.receiveFrame(buffers[currentBuffer],
-                                            img.getWidth(), img.getHeight(),
+                                            imgWidth, imgHeight,
                                             image.getImageInfo().getRotationDegrees(),
                                             lensFacing == CameraSelector.LENS_FACING_FRONT,
-                                            DeepARImageFormat.YUV_420_888,
-                                            img.getPlanes()[1].getPixelStride()
+                                            deepARFormat,
+                                            outputPixelStride
                                     );
                                 } catch (Exception e) {
                                     Log.e(TAG, "Error processing frame", e);
@@ -255,12 +330,18 @@ public class SafeCameraXHandler implements MethodChannel.MethodCallHandler {
 
                 CameraSelector cameraSelector = new CameraSelector.Builder().requireLensFacing(lensFacing).build();
 
+                ResolutionSelector resolutionSelector = new ResolutionSelector.Builder()
+                        .setResolutionStrategy(new ResolutionStrategy(
+                                cameraResolution,
+                                ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER))
+                        .build();
+
                 ImageAnalysis imageAnalysis = new ImageAnalysis.Builder()
-                        .setTargetResolution(cameraResolution)
+                        .setResolutionSelector(resolutionSelector)
                         .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                         .build();
 
-                imageAnalysis.setAnalyzer(executor, analyzer);
+                imageAnalysis.setAnalyzer(cameraExecutor, analyzer);
 
                 processCameraProvider.unbindAll();
 
@@ -310,6 +391,7 @@ public class SafeCameraXHandler implements MethodChannel.MethodCallHandler {
                     }
                 }
                 buffers = null;
+                cameraExecutor.shutdown();
 
                 Log.d(TAG, "SafeCameraXHandler destroyed successfully");
             } catch (Exception e) {
@@ -322,5 +404,55 @@ public class SafeCameraXHandler implements MethodChannel.MethodCallHandler {
 
     private int getScreenOrientation() {
         return activity.getResources().getConfiguration().orientation;
+    }
+
+    // Flag to track if camera is paused
+    private boolean isCameraPaused = false;
+
+    /**
+     * Pause the camera feed temporarily
+     */
+    private void pauseCamera() {
+        if (isDestroyed.get() || !isCameraStarted.get() || isCameraPaused) {
+            Log.w(TAG, "Cannot pause camera: destroyed=" + isDestroyed.get() +
+                  ", started=" + isCameraStarted.get() + ", paused=" + isCameraPaused);
+            return;
+        }
+
+        try {
+            if (processCameraProvider != null) {
+                processCameraProvider.unbindAll();
+                isCameraStarted.set(false);
+                isCameraPaused = true;
+                if (deepAR != null) {
+                    deepAR.changeLiveMode(false);
+                }
+                Log.d(TAG, "Camera paused successfully");
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "Error pausing camera", e);
+        }
+    }
+
+    /**
+     * Resume the camera feed after pausing
+     */
+    private void resumeCamera() {
+        if (isDestroyed.get() || !isCameraPaused) {
+            Log.w(TAG, "Cannot resume camera: destroyed=" + isDestroyed.get() +
+                  ", paused=" + isCameraPaused);
+            return;
+        }
+
+        try {
+            isCameraPaused = false;
+            if (deepAR != null) {
+                deepAR.changeLiveMode(true);
+            }
+            startNative(null);
+            Log.d(TAG, "Camera resumed successfully");
+        } catch (Exception e) {
+            Log.e(TAG, "Error resuming camera", e);
+        }
     }
 }

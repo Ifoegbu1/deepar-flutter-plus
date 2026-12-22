@@ -7,6 +7,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:permission_handler/permission_handler.dart';
 
+import 'filter_intensity_example.dart';
+import 'photo_edit_example.dart';
+
 void main() {
   runApp(const MyApp());
 }
@@ -17,38 +20,72 @@ class MyApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'DeepAR Plus Example',
+      title: 'DeepAR Flutter Plus Examples',
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(seedColor: Colors.deepPurple),
         useMaterial3: true,
       ),
-      home: const ARView(
-        effect: 'YOUR_EFFECT_URL_HERE',
-        thumbNail: '', // Add a placeholder image
+      home: const ExampleList(),
+    );
+  }
+}
+
+class ExampleList extends StatelessWidget {
+  const ExampleList({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('DeepAR Flutter Plus Examples'),
+        backgroundColor: Colors.deepPurple,
+        foregroundColor: Colors.white,
+      ),
+      body: ListView(
+        children: [
+          ListTile(
+            title: const Text('Filter Intensity Example'),
+            subtitle: const Text('Real-time filter intensity control'),
+            trailing: const Icon(Icons.arrow_forward_ios),
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (context) => const FilterIntensityExample(),
+                ),
+              );
+            },
+          ),
+          ListTile(
+            title: const Text('Photo Edit Example'),
+            subtitle: const Text('Apply filters to photos from gallery'),
+            trailing: const Icon(Icons.arrow_forward_ios),
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (context) => const PhotoEditExample(),
+                ),
+              );
+            },
+          ),
+        ],
       ),
     );
   }
 }
 
 class ARView extends StatefulWidget {
-  final String effect;
-  final String thumbNail;
-
-  const ARView({
-    super.key,
-    required this.effect,
-    required this.thumbNail,
-  });
+  const ARView({super.key});
 
   @override
   State<ARView> createState() => _ARViewState();
 }
 
 class _ARViewState extends State<ARView> {
-  late final DeepArControllerPlus _controller;
+  final DeepArControllerPlus _controller = DeepArControllerPlus();
   bool _isInitialized = false;
-  double _downloadProgress = 0;
-  StreamSubscription? _downloadSubscription;
+  final String _effectURL = 'assets/effects/background_blur.deepar';
 
   @override
   void initState() {
@@ -161,15 +198,27 @@ class _ARViewState extends State<ARView> {
 
     try {
       final result = await _controller.initialize(
-        androidLicenseKey: "YOUR-ANDROID-LICENSE-KEY",
-        iosLicenseKey: "YOUR-IOS-LICENSE-KEY",
+        androidLicenseKey:
+            "d85643dd036c813eb547cd69ff945ca6165da09340382a0a1738ae8bf2ac10a1609047d22c35be36",
+        iosLicenseKey: "<YOUR-IOS-LICENSE-KEY>",
         resolution: Resolution.medium,
       );
 
       log('AR initialization result: ${result.success}, message: ${result.message}');
 
       if (result.success) {
-        await _switchEffect();
+        _controller.switchEffect(_effectURL);
+
+        // For iOS, we need to wait for the platform view to be created
+        if (Platform.isIOS) {
+          log('iOS platform detected, waiting for view initialization');
+          // Check initialization status periodically
+          _checkIOSInitialization();
+        } else {
+          setState(() {
+            _isInitialized = true;
+          });
+        }
       } else {
         log('Failed to initialize AR: ${result.message}');
         if (mounted) {
@@ -183,13 +232,23 @@ class _ARViewState extends State<ARView> {
       }
     } catch (e, s) {
       log('Error initializing AR: $e', stackTrace: s);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Error initializing AR: $e'),
-            backgroundColor: Colors.red,
-          ),
-        );
+    }
+  }
+
+  // Helper method to check iOS initialization status
+  void _checkIOSInitialization() {
+    // Start a timer to check initialization status
+    Timer.periodic(const Duration(milliseconds: 500), (timer) {
+      if (_controller.isInitialized) {
+        log('iOS view is now initialized');
+        setState(() {
+          _isInitialized = true;
+        });
+        timer.cancel();
+      } else if (timer.tick > 20) {
+        // Timeout after 10 seconds
+        log('Timeout waiting for iOS view initialization');
+        timer.cancel();
       }
     }
   }
@@ -203,108 +262,18 @@ class _ARViewState extends State<ARView> {
 
   @override
   Widget build(BuildContext context) {
-    log('AR View initialized: $_isInitialized');
-
     return Scaffold(
-      body: Stack(
-        children: [
-          Transform.scale(
-            scale: _controller.aspectRatio * 1.3,
-            child: DeepArPreviewPlus(
-              _controller,
-              onViewCreated: () {
-                if (Platform.isIOS) {
-                  setState(() {
-                    _isInitialized = true;
-                  });
-                }
-              },
-            ),
-          ),
-          if (!_isInitialized)
-            ThumbnailLoaderImage(
-              downloadProgress: _downloadProgress,
-              thumbNail: widget.thumbNail,
-            ),
-        ],
+      appBar: AppBar(
+        title: const Text('Basic AR Example'),
       ),
-    );
-  }
-}
-
-class ThumbnailLoaderImage extends StatelessWidget {
-  const ThumbnailLoaderImage({
-    super.key,
-    required this.downloadProgress,
-    required this.thumbNail,
-  });
-
-  final double downloadProgress;
-
-  final String thumbNail;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      color: Colors.black,
-      child: Stack(
-        children: [
-          // Thumbnail background (if available)
-          if (thumbNail.isNotEmpty)
-            Center(
-              child: Image.asset(
-                thumbNail,
-                fit: BoxFit.cover,
-                width: double.infinity,
-                height: double.infinity,
-                errorBuilder: (context, error, stackTrace) {
-                  return const SizedBox.shrink();
-                },
-              ),
+      body: _isInitialized
+          ? Transform.scale(
+              scale: _controller.aspectRatio * 1.3, //change value as needed
+              child: DeepArPreviewPlus(_controller),
             )
-          else
-            const Icon(
-              Icons.image,
-              size: 300,
+          : const Center(
+              child: CircularProgressIndicator(),
             ),
-          // Loading overlay
-          Center(
-            child: downloadProgress > 0
-                ? Stack(
-                    alignment: Alignment.center,
-                    children: [
-                      SizedBox(
-                        width: 80,
-                        height: 80,
-                        child: CircularProgressIndicator(
-                          value: downloadProgress,
-                          backgroundColor: Colors.black87,
-                          strokeWidth: 4,
-                          valueColor: const AlwaysStoppedAnimation<Color>(
-                            Colors.deepPurple,
-                          ),
-                        ),
-                      ),
-                      Positioned(
-                        child: Text(
-                          '${(downloadProgress * 100).round()}%',
-                          style: const TextStyle(
-                            fontSize: 16,
-                            color: Colors.deepPurple,
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                      ),
-                    ],
-                  )
-                : const CircularProgressIndicator(
-                    valueColor: AlwaysStoppedAnimation<Color>(
-                      Colors.deepPurple,
-                    ),
-                  ),
-          ),
-        ],
-      ),
     );
   }
 }

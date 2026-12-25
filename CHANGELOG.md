@@ -1,3 +1,17 @@
+## 0.3.1
+
+- **Built-in URL Download Progress & Cache Management**
+  - Added `EffectDownloadProgressCallback` and optional `onProgress` parameter to `switchEffect()`, `switchFilter()`, and `switchFaceMask()` using `DefaultCacheManager().getFileStream(..., withProgress: true)` so remote URLs stream download progress and automatically load from cache on subsequent calls
+  - Added `clearEffectCache()` to clear cached remote effects
+
+- **Android CameraX Fixes**
+  - Fixed `IllegalStateException` in `SafeCameraXHandler` with DeepAR Android SDK `5.6.22` by running `ImageAnalysis` on the main executor (`DeepAR.checkValidState()` requires `receiveFrame()` on the initialization thread)
+  - Added automatic camera lens fallback in `SafeCameraXHandler` when the requested lens (e.g., front camera on single-camera devices/emulators) is unavailable
+
+- **Example App**
+  - Added `UrlEffectExample` (`example/lib/url_effect_example.dart`) showcasing URL pasting, smooth animated download progress, instant cache hits, pause/resume, and effect/cache clearing
+  - Fixed compile errors in `example/lib/main.dart`
+
 ## 0.3.0
 
 - **Android 16KB Page Size Compliance (#13)**

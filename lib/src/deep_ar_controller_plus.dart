@@ -69,6 +69,16 @@ class InitializeResult {
 /// Callback for face visibility changes
 typedef FaceVisibilityCallback = void Function(bool isVisible);
 
+/// Callback invoked while downloading an effect/filter/mask from a remote URL.
+///
+/// [progress] is between `0.0` and `1.0` when [totalSize] is known, or `null`
+/// for indeterminate downloads. Not called when the URL is already cached.
+typedef EffectDownloadProgressCallback = void Function(
+  double? progress,
+  int downloaded,
+  int? totalSize,
+);
+
 class DeepArControllerPlus {
   late final DeepArPlatformHandler _deepArPlatformHandler;
   late final Resolution _resolution;
@@ -429,7 +439,11 @@ class DeepArControllerPlus {
 
   /// Helper function to handle file caching and path resolution
   /// Returns the file path for the effect, either from cache or local assets
-  Future<String> _resolveEffectPath(String path, String effectType) async {
+  Future<String> _resolveEffectPath(
+    String path,
+    String effectType, {
+    EffectDownloadProgressCallback? onProgress,
+  }) async {
     log('Resolving $effectType path: $path');
 
     // Check if it's an absolute file path
@@ -447,11 +461,21 @@ class DeepArControllerPlus {
     try {
       final uri = Uri.parse(path);
       if (uri.isAbsolute && (uri.scheme == 'http' || uri.scheme == 'https')) {
-        log('Downloading from URL: $path');
+        log('Resolving from cache/URL: $path');
         try {
-          final file = await DefaultCacheManager().getSingleFile(path);
-          log('Downloaded and cached at: ${file.path}');
-          return file.path;
+          await for (final response in DefaultCacheManager()
+              .getFileStream(path, withProgress: true)) {
+            if (response is DownloadProgress) {
+              onProgress?.call(
+                response.progress,
+                response.downloaded,
+                response.totalSize,
+              );
+            } else if (response is FileInfo) {
+              log('Resolved and cached at: ${response.file.path}');
+              return response.file.path;
+            }
+          }
         } catch (e) {
           log('Failed to download from URL: $e');
           // Fall through to asset path
@@ -466,12 +490,24 @@ class DeepArControllerPlus {
     return path;
   }
 
+  /// Clears all remotely downloaded effects cached by [DefaultCacheManager].
+  Future<void> clearEffectCache() async {
+    await DefaultCacheManager().emptyCache();
+  }
+
   ///Switch DeepAR with the passed [effect] path from assets, file paths or URL.
   ///Pass `null` or an empty string to remove the current effect.
-  Future<String?> switchEffect(String? effect) async {
+  Future<String?> switchEffect(
+    String? effect, {
+    EffectDownloadProgressCallback? onProgress,
+  }) async {
     final String? effectPath = (effect == null || effect.trim().isEmpty)
         ? null
-        : await _resolveEffectPath(effect, 'Effect').then((path) {
+        : await _resolveEffectPath(
+            effect,
+            'Effect',
+            onProgress: onProgress,
+          ).then((path) {
             log('Resolved effect path: $path');
             return path;
           });
@@ -498,10 +534,17 @@ class DeepArControllerPlus {
 
   ///Switch DeepAR with the passed [mask] path from assets, file path or URL.
   ///Pass `null` or an empty string to remove the current face mask.
-  Future<String?> switchFaceMask(String? mask) async {
+  Future<String?> switchFaceMask(
+    String? mask, {
+    EffectDownloadProgressCallback? onProgress,
+  }) async {
     final String? maskPath = (mask == null || mask.trim().isEmpty)
         ? null
-        : await _resolveEffectPath(mask, 'Face Mask');
+        : await _resolveEffectPath(
+            mask,
+            'Face Mask',
+            onProgress: onProgress,
+          );
     return platformRun(
         androidFunction: () =>
             _deepArPlatformHandler.switchFaceMaskAndroid(maskPath),
@@ -511,10 +554,17 @@ class DeepArControllerPlus {
 
   ///Switch DeepAR with the passed [filter] path from assets, file path or URL.
   ///Pass `null` or an empty string to remove the current filter.
-  Future<String?> switchFilter(String? filter) async {
+  Future<String?> switchFilter(
+    String? filter, {
+    EffectDownloadProgressCallback? onProgress,
+  }) async {
     final String? filterPath = (filter == null || filter.trim().isEmpty)
         ? null
-        : await _resolveEffectPath(filter, 'Filter');
+        : await _resolveEffectPath(
+            filter,
+            'Filter',
+            onProgress: onProgress,
+          );
     return platformRun(
         androidFunction: () =>
             _deepArPlatformHandler.switchFilterAndroid(filterPath),

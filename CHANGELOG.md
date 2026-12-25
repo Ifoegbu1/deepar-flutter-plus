@@ -1,3 +1,12 @@
+## 0.3.2
+
+- **Android Static Image Processing Fix**
+  - Replaced blocking main-thread `Thread.sleep()` / `Object.wait()` in `DeepArPlugin.java` with an asynchronous `Handler` + background `Executor` pipeline to eliminate ANRs and timeouts
+
+- **Example App Polish**
+  - Redesigned `FilterIntensityExample` and `main.dart` with dark Material 3 UI, accurate effect names (`None`, `Beauty Filter`, `Vendetta Mask`, `Viking Helmet`), and context-aware Beauty/Smoothness/Brightness sliders wired directly to `MakeupLook.deepar`'s `MeshRenderer` shader uniforms (`softAmount`, `smoothingAmount`, `lutAmount`)
+  - Removed the deprecated Photo Edit example
+
 ## 0.3.1
 
 - **Built-in URL Download Progress & Cache Management**

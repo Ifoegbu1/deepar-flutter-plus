@@ -5,6 +5,18 @@ import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:vector_math/vector_math_64.dart' as vector;
 
+class _EffectOption {
+  final String name;
+  final String? path;
+  final IconData icon;
+
+  const _EffectOption({
+    required this.name,
+    required this.path,
+    required this.icon,
+  });
+}
+
 class FilterIntensityExample extends StatefulWidget {
   const FilterIntensityExample({super.key});
 
@@ -14,486 +26,48 @@ class FilterIntensityExample extends StatefulWidget {
 
 class _FilterIntensityExampleState extends State<FilterIntensityExample> {
   final DeepArControllerPlus _controller = DeepArControllerPlus();
-  bool _isInitialized = false;
 
-  // Filter intensity values
+  bool _isInitialized = false;
+  bool _isPaused = false;
+  bool _showControls = true;
+  String? _initError;
+
   double _beautyIntensity = 0.5;
   double _smoothnessIntensity = 0.3;
-  double _brightnessIntensity = 0.5;  // Changed from 0.0 to 0.5 for better visibility
+  double _brightnessIntensity = 0.5;
 
-  // Filter toggles
-  bool _beautyEnabled = true;
-  bool _smoothnessEnabled = true;
-  bool _eyeEnhancementEnabled = false;
+  String? _currentEffectPath = 'assets/effects/MakeupLook.deepar';
 
-  // Current effect
-  String _currentEffect = 'assets/effects/MakeupLook.deepar';
-  
-  // Add debug mode to track what's working
-  bool _debugMode = true;
-
-  // Available effects for testing
-  final List<Map<String, String>> _availableEffects = [
-    {'name': 'Beauty Filter', 'path': 'assets/effects/MakeupLook.deepar'},
-    {'name': 'Smooth Skin', 'path': 'assets/effects/Vendetta_Mask.deepar'},
-    {'name': 'Face Enhancement', 'path': 'assets/effects/viking_helmet.deepar'},
+  static const List<_EffectOption> _effects = [
+    _EffectOption(
+      name: 'None',
+      path: null,
+      icon: Icons.block,
+    ),
+    _EffectOption(
+      name: 'Beauty Filter',
+      path: 'assets/effects/MakeupLook.deepar',
+      icon: Icons.face_retouching_natural,
+    ),
+    _EffectOption(
+      name: 'Vendetta Mask',
+      path: 'assets/effects/Vendetta_Mask.deepar',
+      icon: Icons.masks,
+    ),
+    _EffectOption(
+      name: 'Viking Helmet',
+      path: 'assets/effects/viking_helmet.deepar',
+      icon: Icons.shield,
+    ),
   ];
+
+  bool get _supportsIntensityControls =>
+      _currentEffectPath == 'assets/effects/MakeupLook.deepar';
 
   @override
   void initState() {
     super.initState();
     _initializeDeepAR();
-  }
-
-  Future<void> _initializeDeepAR() async {
-    try {
-      // Request camera and microphone permissions
-      await [Permission.camera, Permission.microphone].request();
-
-      // Initialize DeepAR with your license keys
-      final result = await _controller.initialize(
-        androidLicenseKey:
-            "d85643dd036c813eb547cd69ff945ca6165da09340382a0a1738ae8bf2ac10a1609047d22c35be36",
-        iosLicenseKey: "your_ios_license_key",
-        resolution: Resolution.medium,
-      );
-
-      if (result.success) {
-        setState(() {
-          _isInitialized = true;
-        });
-
-        // Load initial effect
-        await _loadEffect(_currentEffect);
-
-        log('DeepAR initialized successfully');
-      } else {
-        log('Failed to initialize DeepAR: ${result.message}');
-      }
-    } catch (e) {
-      log('Error initializing DeepAR: $e');
-    }
-  }
-
-  Future<void> _loadEffect(String effectPath) async {
-    try {
-      await _controller.switchEffect(effectPath);
-
-      // Apply current parameter values after loading effect
-      await _applyAllParameters();
-
-      log('Effect loaded: $effectPath');
-    } catch (e) {
-      log('Error loading effect: $e');
-    }
-  }
-
-  Future<void> _applyAllParameters() async {
-    try {
-      // Apply intensity parameters
-      await _updateBeautyIntensity(_beautyIntensity);
-      await _updateSmoothnessIntensity(_smoothnessIntensity);
-      await _updateBrightnessIntensity(_brightnessIntensity);
-
-      // Apply boolean parameters
-      await _toggleBeauty(_beautyEnabled);
-      await _toggleSmoothness(_smoothnessEnabled);
-      await _toggleEyeEnhancement(_eyeEnhancementEnabled);
-    } catch (e) {
-      log('Error applying parameters: $e');
-    }
-  }
-
-  // Beauty intensity adjustment
-  Future<void> _updateBeautyIntensity(double value) async {
-    try {
-      await _controller.changeParameterFloat(
-        gameObject: "Beauty",
-        intensity: value,
-        component: "",
-        parameter: "intensity",
-        fallbackCombinations: [
-          {'gameObject': 'beauty', 'component': '', 'parameter': 'intensity'},
-          {
-            'gameObject': 'filters',
-            'component': 'Beauty',
-            'parameter': 'value'
-          },
-          {
-            'gameObject': 'effect',
-            'component': 'BeautyComponent',
-            'parameter': 'intensity'
-          },
-          {
-            'gameObject': 'BeautyFilter',
-            'component': '',
-            'parameter': 'strength'
-          },
-          {'gameObject': 'face', 'component': 'Beauty', 'parameter': 'amount'},
-        ],
-      );
-      log('Beauty intensity updated to: $value');
-    } catch (e) {
-      log('Error updating beauty intensity: $e');
-    }
-  }
-
-  // Smoothness intensity adjustment
-  Future<void> _updateSmoothnessIntensity(double value) async {
-    try {
-      await _controller.changeParameterFloat(
-        gameObject: "SkinSmooth",
-        intensity: value,
-        component: "",
-        parameter: "intensity",
-        fallbackCombinations: [
-          {
-            'gameObject': 'Smoothness',
-            'component': '',
-            'parameter': 'intensity'
-          },
-          {'gameObject': 'smooth', 'component': '', 'parameter': 'intensity'},
-          {
-            'gameObject': 'filters',
-            'component': 'Smooth',
-            'parameter': 'value'
-          },
-          {
-            'gameObject': 'skin',
-            'component': 'SmoothFilter',
-            'parameter': 'amount'
-          },
-          {
-            'gameObject': 'effect',
-            'component': 'SmoothComponent',
-            'parameter': 'smoothness'
-          },
-        ],
-      );
-      log('Smoothness intensity updated to: $value');
-    } catch (e) {
-      log('Error updating smoothness intensity: $e');
-    }
-  }
-
-  // Brightness adjustment with comprehensive parameter testing
-  Future<void> _updateBrightnessIntensity(double value) async {
-    if (_debugMode) {
-      log('========== TESTING BRIGHTNESS PARAMETERS ==========');
-      log('Attempting to set brightness to: $value');
-    }
-
-    // Extended list of possible brightness parameter combinations
-    final brightnessParameterCombinations = [
-      // Direct brightness parameters
-      {'gameObject': 'Brightness', 'component': '', 'parameter': 'intensity'},
-      {'gameObject': 'brightness', 'component': '', 'parameter': 'intensity'},
-      {'gameObject': 'Brightness', 'component': '', 'parameter': 'value'},
-      {'gameObject': 'brightness', 'component': '', 'parameter': 'value'},
-      {'gameObject': 'Brightness', 'component': '', 'parameter': 'amount'},
-      {'gameObject': 'brightness', 'component': '', 'parameter': 'amount'},
-      {'gameObject': 'Brightness', 'component': '', 'parameter': 'strength'},
-      {'gameObject': 'brightness', 'component': '', 'parameter': 'strength'},
-      {'gameObject': 'Brightness', 'component': '', 'parameter': 'brightness'},
-      {'gameObject': 'brightness', 'component': '', 'parameter': 'brightness'},
-      
-      // Filter-based brightness
-      {'gameObject': 'filters', 'component': 'Brightness', 'parameter': 'intensity'},
-      {'gameObject': 'filters', 'component': 'brightness', 'parameter': 'intensity'},
-      {'gameObject': 'filters', 'component': 'Brightness', 'parameter': 'value'},
-      {'gameObject': 'filters', 'component': 'brightness', 'parameter': 'value'},
-      {'gameObject': 'filters', 'component': '', 'parameter': 'brightness'},
-      
-      // Effect-based brightness
-      {'gameObject': 'effect', 'component': 'Brightness', 'parameter': 'intensity'},
-      {'gameObject': 'effect', 'component': 'BrightnessFilter', 'parameter': 'intensity'},
-      {'gameObject': 'effect', 'component': 'BrightnessFilter', 'parameter': 'strength'},
-      {'gameObject': 'effect', 'component': 'ColorCorrection', 'parameter': 'brightness'},
-      {'gameObject': 'effect', 'component': 'PostProcess', 'parameter': 'brightness'},
-      
-      // Exposure-based (often used for brightness)
-      {'gameObject': 'Exposure', 'component': '', 'parameter': 'intensity'},
-      {'gameObject': 'exposure', 'component': '', 'parameter': 'intensity'},
-      {'gameObject': 'Exposure', 'component': '', 'parameter': 'value'},
-      {'gameObject': 'exposure', 'component': '', 'parameter': 'value'},
-      {'gameObject': 'Exposure', 'component': '', 'parameter': 'exposure'},
-      {'gameObject': 'exposure', 'component': '', 'parameter': 'exposure'},
-      
-      // Root and global parameters
-      {'gameObject': 'root', 'component': '', 'parameter': 'brightness'},
-      {'gameObject': '', 'component': '', 'parameter': 'brightness'},
-      {'gameObject': 'Global', 'component': '', 'parameter': 'brightness'},
-      {'gameObject': 'global', 'component': '', 'parameter': 'brightness'},
-      
-      // Face-specific brightness
-      {'gameObject': 'face', 'component': 'Brightness', 'parameter': 'amount'},
-      {'gameObject': 'face', 'component': 'brightness', 'parameter': 'amount'},
-      {'gameObject': 'Face', 'component': 'Brightness', 'parameter': 'intensity'},
-      {'gameObject': 'Face', 'component': 'brightness', 'parameter': 'intensity'},
-      
-      // Color correction alternatives
-      {'gameObject': 'ColorCorrection', 'component': '', 'parameter': 'brightness'},
-      {'gameObject': 'colorCorrection', 'component': '', 'parameter': 'brightness'},
-      {'gameObject': 'ColorCorrect', 'component': '', 'parameter': 'brightness'},
-      {'gameObject': 'colorCorrect', 'component': '', 'parameter': 'brightness'},
-      
-      // Light and luminance parameters
-      {'gameObject': 'Light', 'component': '', 'parameter': 'intensity'},
-      {'gameObject': 'light', 'component': '', 'parameter': 'intensity'},
-      {'gameObject': 'Luminance', 'component': '', 'parameter': 'value'},
-      {'gameObject': 'luminance', 'component': '', 'parameter': 'value'},
-      
-      // Post-processing alternatives
-      {'gameObject': 'PostProcess', 'component': '', 'parameter': 'brightness'},
-      {'gameObject': 'postProcess', 'component': '', 'parameter': 'brightness'},
-      {'gameObject': 'PostProcessing', 'component': '', 'parameter': 'brightness'},
-      {'gameObject': 'postProcessing', 'component': '', 'parameter': 'brightness'},
-    ];
-
-    try {
-      await _controller.changeParameterFloat(
-        gameObject: "Brightness",
-        intensity: value,
-        component: "",
-        parameter: "intensity",
-        fallbackCombinations: brightnessParameterCombinations,
-      );
-      if (_debugMode) {
-        log('✅ Brightness intensity updated successfully to: $value');
-      }
-    } catch (e) {
-      if (_debugMode) {
-        log('❌ Error updating brightness intensity: $e');
-        log('This might mean the current effect does not support brightness adjustment.');
-        log('Try switching to a different effect or check the PARAMETER_DISCOVERY_GUIDE.md');
-      }
-    }
-    
-    if (_debugMode) {
-      log('========== END BRIGHTNESS TESTING ==========');
-    }
-  }
-
-  // Toggle beauty filter on/off
-  Future<void> _toggleBeauty(bool enabled) async {
-    try {
-      await _controller.changeParameterBool(
-        gameObject: "Beauty",
-        value: enabled,
-        component: "BeautyComponent",
-        parameter: "enabled",
-      );
-      log('Beauty filter toggled: $enabled');
-    } catch (e) {
-      log('Error toggling beauty filter: $e');
-    }
-  }
-
-  // Toggle smoothness filter on/off
-  Future<void> _toggleSmoothness(bool enabled) async {
-    try {
-      await _controller.changeParameterBool(
-        gameObject: "SkinSmooth",
-        value: enabled,
-        component: "SmoothComponent",
-        parameter: "enabled",
-      );
-      log('Smoothness filter toggled: $enabled');
-    } catch (e) {
-      log('Error toggling smoothness filter: $e');
-    }
-  }
-
-  // Toggle eye enhancement on/off
-  Future<void> _toggleEyeEnhancement(bool enabled) async {
-    try {
-      await _controller.changeParameterBool(
-        gameObject: "EyeEnhancer",
-        value: enabled,
-        component: "EyeComponent",
-        parameter: "enhance",
-      );
-      log('Eye enhancement toggled: $enabled');
-    } catch (e) {
-      log('Error toggling eye enhancement: $e');
-    }
-  }
-
-  // Alternative brightness testing method using exposure/gamma
-  Future<void> _testAlternativeBrightness() async {
-    if (_debugMode) {
-      log('========== TESTING ALTERNATIVE BRIGHTNESS METHODS ==========');
-    }
-    
-    final testValue = _brightnessIntensity;
-    
-    // Test 1: Try using exposure instead of brightness
-    try {
-      await _controller.changeParameter(
-        gameObject: "exposure",
-        component: "",
-        parameter: "value",
-        newParameter: testValue,
-      );
-      if (_debugMode) {
-        log('✅ Alternative test 1: Exposure value set successfully');
-      }
-      return;
-    } catch (e) {
-      if (_debugMode) {
-        log('❌ Alternative test 1 failed: $e');
-      }
-    }
-    
-    // Test 2: Try using gamma correction
-    try {
-      await _controller.changeParameter(
-        gameObject: "gamma",
-        component: "",
-        parameter: "value",
-        newParameter: 1.0 + testValue, // Gamma typically ranges from 0.5 to 2.0
-      );
-      if (_debugMode) {
-        log('✅ Alternative test 2: Gamma correction set successfully');
-      }
-      return;
-    } catch (e) {
-      if (_debugMode) {
-        log('❌ Alternative test 2 failed: $e');
-      }
-    }
-    
-    // Test 3: Try using light intensity
-    try {
-      await _controller.changeParameter(
-        gameObject: "light",
-        component: "DirectionalLight",
-        parameter: "intensity",
-        newParameter: testValue * 2.0, // Lights often need higher values
-      );
-      if (_debugMode) {
-        log('✅ Alternative test 3: Light intensity set successfully');
-      }
-      return;
-    } catch (e) {
-      if (_debugMode) {
-        log('❌ Alternative test 3 failed: $e');
-      }
-    }
-    
-    // Test 4: Try using a Vector4 for RGBA adjustment (common in shaders)
-    try {
-      final brightnessVector = vector.Vector4(testValue, testValue, testValue, 1.0);
-      await _controller.changeParameter(
-        gameObject: "colorAdjust",
-        component: "ColorAdjustment",
-        parameter: "brightness",
-        newParameter: brightnessVector,
-      );
-      if (_debugMode) {
-        log('✅ Alternative test 4: Vector4 brightness adjustment set successfully');
-      }
-      return;
-    } catch (e) {
-      if (_debugMode) {
-        log('❌ Alternative test 4 failed: $e');
-      }
-    }
-    
-    if (_debugMode) {
-      log('❌ All alternative brightness methods failed');
-      log('The current effect likely does not support brightness adjustment');
-      log('========== END ALTERNATIVE BRIGHTNESS TESTING ==========');
-    }
-  }
-  
-  // Color correction testing method
-  Future<void> _testColorCorrection() async {
-    if (_debugMode) {
-      log('========== TESTING COLOR CORRECTION METHODS ==========');
-    }
-    
-    final testValue = _brightnessIntensity;
-    
-    // Test 1: HSV adjustment
-    try {
-      await _controller.changeParameter(
-        gameObject: "hsv",
-        component: "",
-        parameter: "value", // V in HSV stands for Value (brightness)
-        newParameter: testValue,
-      );
-      if (_debugMode) {
-        log('✅ Color correction test 1: HSV Value adjustment successful');
-      }
-      return;
-    } catch (e) {
-      if (_debugMode) {
-        log('❌ Color correction test 1 failed: $e');
-      }
-    }
-    
-    // Test 2: RGB scaling
-    try {
-      final rgbScale = 1.0 + testValue; // Scale RGB values
-      final rgbVector = vector.Vector3(rgbScale, rgbScale, rgbScale);
-      await _controller.changeParameter(
-        gameObject: "rgb",
-        component: "ColorScale",
-        parameter: "scale",
-        newParameter: rgbVector,
-      );
-      if (_debugMode) {
-        log('✅ Color correction test 2: RGB scaling successful');
-      }
-      return;
-    } catch (e) {
-      if (_debugMode) {
-        log('❌ Color correction test 2 failed: $e');
-      }
-    }
-    
-    // Test 3: Contrast adjustment (often affects perceived brightness)
-    try {
-      await _controller.changeParameter(
-        gameObject: "contrast",
-        component: "",
-        parameter: "value",
-        newParameter: 1.0 + testValue,
-      );
-      if (_debugMode) {
-        log('✅ Color correction test 3: Contrast adjustment successful');
-      }
-      return;
-    } catch (e) {
-      if (_debugMode) {
-        log('❌ Color correction test 3 failed: $e');
-      }
-    }
-    
-    // Test 4: Saturation adjustment (can affect brightness perception)
-    try {
-      await _controller.changeParameter(
-        gameObject: "saturation",
-        component: "",
-        parameter: "value",
-        newParameter: 1.0 + testValue,
-      );
-      if (_debugMode) {
-        log('✅ Color correction test 4: Saturation adjustment successful');
-      }
-      return;
-    } catch (e) {
-      if (_debugMode) {
-        log('❌ Color correction test 4 failed: $e');
-      }
-    }
-    
-    if (_debugMode) {
-      log('❌ All color correction methods failed');
-      log('Try using effects that specifically support color adjustments');
-      log('========== END COLOR CORRECTION TESTING ==========');
-    }
   }
 
   @override
@@ -502,319 +76,426 @@ class _FilterIntensityExampleState extends State<FilterIntensityExample> {
     super.dispose();
   }
 
+  Future<void> _initializeDeepAR() async {
+    setState(() {
+      _initError = null;
+      _isInitialized = false;
+    });
+
+    final statuses = await [
+      Permission.camera,
+      Permission.microphone,
+    ].request();
+
+    final cameraGranted = statuses[Permission.camera]?.isGranted ?? false;
+    final micGranted = statuses[Permission.microphone]?.isGranted ?? false;
+    if (!cameraGranted || !micGranted) {
+      if (!mounted) return;
+      setState(() {
+        _initError = 'Camera and microphone permissions are required.';
+      });
+      return;
+    }
+
+    try {
+      final result = await _controller.initialize(
+        androidLicenseKey:
+            'd85643dd036c813eb547cd69ff945ca6165da09340382a0a1738ae8bf2ac10a1609047d22c35be36',
+        iosLicenseKey: '<YOUR-IOS-LICENSE-KEY>',
+        resolution: Resolution.medium,
+      );
+
+      if (!mounted) return;
+      if (result.success) {
+        setState(() {
+          _isInitialized = true;
+        });
+        await _selectEffect(_currentEffectPath);
+      } else {
+        setState(() {
+          _initError = result.message;
+        });
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _initError = 'Failed to initialize DeepAR: $e';
+      });
+    }
+  }
+
+  Future<void> _selectEffect(String? effectPath) async {
+    setState(() {
+      _currentEffectPath = effectPath;
+    });
+
+    try {
+      if (effectPath == null) {
+        await _controller.clearEffect();
+      } else {
+        await _controller.switchEffect(effectPath);
+        if (_supportsIntensityControls) {
+          await Future.delayed(const Duration(milliseconds: 200));
+          await _applyParameters();
+        }
+      }
+    } catch (e) {
+      log('Error switching effect: $e');
+    }
+  }
+
+  Future<void> _applyParameters() async {
+    await _setBeautySoftAmount(_beautyIntensity);
+    await _setBeautySmoothingAmount(_smoothnessIntensity);
+    await _setLutBrightnessAmount(_brightnessIntensity);
+  }
+
+  Future<void> _setUniform({
+    required String gameObject,
+    required String parameter,
+    required double value,
+  }) async {
+    try {
+      await _controller.changeParameter(
+        gameObject: gameObject,
+        component: 'MeshRenderer',
+        parameter: parameter,
+        newParameter: vector.Vector4(value, value, value, value),
+      );
+    } catch (e) {
+      log('Parameter update failed ($gameObject.MeshRenderer.$parameter): $e');
+    }
+  }
+
+  Future<void> _setBeautySoftAmount(double value) => _setUniform(
+        gameObject: 'beauty_V2',
+        parameter: 'softAmount',
+        value: value,
+      );
+
+  Future<void> _setBeautySmoothingAmount(double value) => _setUniform(
+        gameObject: 'beauty_V2',
+        parameter: 'smoothingAmount',
+        value: value,
+      );
+
+  Future<void> _setLutBrightnessAmount(double value) => _setUniform(
+        gameObject: 'LUT_quad',
+        parameter: 'lutAmount',
+        value: value,
+      );
+
+  Future<void> _togglePause() async {
+    if (_isPaused) {
+      await _controller.resume();
+    } else {
+      await _controller.pause();
+    }
+    if (!mounted) return;
+    setState(() => _isPaused = !_isPaused);
+  }
+
+  Future<void> _takeScreenshot() async {
+    try {
+      final file = await _controller.takeScreenshot();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Screenshot saved: ${file.path.split('/').last}'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Screenshot failed: $e'),
+          backgroundColor: Colors.redAccent,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Filter Intensity Control'),
-        backgroundColor: Colors.deepPurple,
-        foregroundColor: Colors.white,
+      backgroundColor: Colors.black,
+      body: Stack(
+        fit: StackFit.expand,
+        children: [
+          _buildPreview(),
+          _buildTopBar(),
+          if (_isInitialized) _buildBottomPanel(),
+        ],
       ),
-      body: _isInitialized
-          ? Column(
-              children: [
-                // DeepAR Preview
-                Expanded(
-                  flex: 3,
-                  child: Container(
-                    margin: const EdgeInsets.all(8),
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(12),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withOpacity(0.3),
-                          blurRadius: 8,
-                          offset: const Offset(0, 4),
-                        ),
-                      ],
-                    ),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(12),
-                      child: DeepArPreviewPlus(
-                        _controller,
-                        onViewCreated: () {
-                          // Load effect when view is created
-                          _loadEffect(_currentEffect);
-                        },
-                      ),
-                    ),
-                  ),
-                ),
-
-                // Controls Panel
-                Expanded(
-                  flex: 2,
-                  child: Container(
-                    padding: const EdgeInsets.all(16),
-                    decoration: BoxDecoration(
-                      color: Colors.grey[100],
-                      borderRadius: const BorderRadius.only(
-                        topLeft: Radius.circular(20),
-                        topRight: Radius.circular(20),
-                      ),
-                    ),
-                    child: SingleChildScrollView(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          // Effect Selection
-                          const Text(
-                            'Select Effect:',
-                            style: TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-                          SizedBox(
-                            height: 40,
-                            child: ListView.builder(
-                              scrollDirection: Axis.horizontal,
-                              itemCount: _availableEffects.length,
-                              itemBuilder: (context, index) {
-                                final effect = _availableEffects[index];
-                                final isSelected =
-                                    effect['path'] == _currentEffect;
-                                return Container(
-                                  margin: const EdgeInsets.only(right: 8),
-                                  child: ElevatedButton(
-                                    onPressed: () {
-                                      setState(() {
-                                        _currentEffect = effect['path']!;
-                                      });
-                                      _loadEffect(_currentEffect);
-                                    },
-                                    style: ElevatedButton.styleFrom(
-                                      backgroundColor: isSelected
-                                          ? Colors.deepPurple
-                                          : Colors.grey[300],
-                                      foregroundColor: isSelected
-                                          ? Colors.white
-                                          : Colors.black,
-                                    ),
-                                    child: Text(effect['name']!),
-                                  ),
-                                );
-                              },
-                            ),
-                          ),
-
-                          const SizedBox(height: 20),
-
-                          // Intensity Controls
-                          const Text(
-                            'Filter Intensity:',
-                            style: TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                          const SizedBox(height: 12),
-
-                          // Beauty Intensity
-                          _buildSliderControl(
-                            'Beauty',
-                            _beautyIntensity,
-                            (value) {
-                              setState(() {
-                                _beautyIntensity = value;
-                              });
-                              _updateBeautyIntensity(value);
-                            },
-                          ),
-
-                          // Smoothness Intensity
-                          _buildSliderControl(
-                            'Smoothness',
-                            _smoothnessIntensity,
-                            (value) {
-                              setState(() {
-                                _smoothnessIntensity = value;
-                              });
-                              _updateSmoothnessIntensity(value);
-                            },
-                          ),
-
-                          // Brightness Intensity
-                          _buildSliderControl(
-                            'Brightness',
-                            _brightnessIntensity,
-                            (value) {
-                              setState(() {
-                                _brightnessIntensity = value;
-                              });
-                              _updateBrightnessIntensity(value);
-                            },
-                          ),
-
-                          const SizedBox(height: 20),
-
-                          // Toggle Controls
-                          const Text(
-                            'Filter Toggles:',
-                            style: TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-
-                          _buildSwitchControl(
-                            'Beauty Filter',
-                            _beautyEnabled,
-                            (value) {
-                              setState(() {
-                                _beautyEnabled = value;
-                              });
-                              _toggleBeauty(value);
-                            },
-                          ),
-
-                          _buildSwitchControl(
-                            'Skin Smoothness',
-                            _smoothnessEnabled,
-                            (value) {
-                              setState(() {
-                                _smoothnessEnabled = value;
-                              });
-                              _toggleSmoothness(value);
-                            },
-                          ),
-
-                          _buildSwitchControl(
-                            'Eye Enhancement',
-                            _eyeEnhancementEnabled,
-                            (value) {
-                              setState(() {
-                                _eyeEnhancementEnabled = value;
-                              });
-                              _toggleEyeEnhancement(value);
-                            },
-                          ),
-                          
-                          const SizedBox(height: 20),
-                          
-                          // Debug and Testing Controls
-                          const Text(
-                            'Debug & Testing:',
-                            style: TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-                          
-                          _buildSwitchControl(
-                            'Debug Mode',
-                            _debugMode,
-                            (value) {
-                              setState(() {
-                                _debugMode = value;
-                              });
-                            },
-                          ),
-                          
-                          const SizedBox(height: 12),
-                          
-                          // Test brightness with alternative methods
-                          Row(
-                            children: [
-                              Expanded(
-                                child: ElevatedButton(
-                                  onPressed: () => _testAlternativeBrightness(),
-                                  style: ElevatedButton.styleFrom(
-                                    backgroundColor: Colors.orange,
-                                    foregroundColor: Colors.white,
-                                  ),
-                                  child: const Text('Test Alternative\nBrightness'),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: ElevatedButton(
-                                  onPressed: () => _testColorCorrection(),
-                                  style: ElevatedButton.styleFrom(
-                                    backgroundColor: Colors.blue,
-                                    foregroundColor: Colors.white,
-                                  ),
-                                  child: const Text('Test Color\nCorrection'),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            )
-          : const Center(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  CircularProgressIndicator(),
-                  SizedBox(height: 16),
-                  Text('Initializing DeepAR...'),
-                ],
-              ),
-            ),
     );
   }
 
-  Widget _buildSliderControl(
-    String label,
-    double value,
-    ValueChanged<double> onChanged,
-  ) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Text(
-              label,
-              style: const TextStyle(fontWeight: FontWeight.w500),
-            ),
-            Text(
-              '${(value * 100).round()}%',
-              style: TextStyle(
-                color: Colors.grey[600],
-                fontWeight: FontWeight.w500,
+  Widget _buildPreview() {
+    if (_initError != null) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.error_outline,
+                  color: Colors.redAccent, size: 48),
+              const SizedBox(height: 12),
+              Text(
+                _initError!,
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: Colors.white),
               ),
+              const SizedBox(height: 16),
+              FilledButton(
+                onPressed: _initializeDeepAR,
+                child: const Text('Retry'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    if (!_isInitialized) {
+      return const Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            CircularProgressIndicator(color: Colors.white),
+            SizedBox(height: 12),
+            Text(
+              'Initializing DeepAR...',
+              style: TextStyle(color: Colors.white70),
             ),
           ],
         ),
-        Slider(
-          value: value,
-          onChanged: onChanged,
-          min: 0.0,
-          max: 1.0,
-          divisions: 20,
-          activeColor: Colors.deepPurple,
-        ),
-        const SizedBox(height: 8),
-      ],
+      );
+    }
+
+    return Center(
+      child: AspectRatio(
+        aspectRatio: _controller.aspectRatio,
+        child: DeepArPreviewPlus(_controller),
+      ),
     );
   }
 
-  Widget _buildSwitchControl(
-    String label,
-    bool value,
-    ValueChanged<bool> onChanged,
-  ) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        Text(
-          label,
-          style: const TextStyle(fontWeight: FontWeight.w500),
+  Widget _buildTopBar() {
+    return SafeArea(
+      child: Align(
+        alignment: Alignment.topCenter,
+        child: Container(
+          margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+          decoration: BoxDecoration(
+            color: Colors.black.withValues(alpha: 0.55),
+            borderRadius: BorderRadius.circular(16),
+          ),
+          child: Row(
+            children: [
+              IconButton(
+                icon: const Icon(Icons.arrow_back, color: Colors.white),
+                onPressed: () => Navigator.of(context).pop(),
+              ),
+              const Expanded(
+                child: Text(
+                  'AR Effects & Filters',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 16,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              if (_isInitialized) ...[
+                IconButton(
+                  tooltip: _isPaused ? 'Resume camera' : 'Pause camera',
+                  icon: Icon(
+                    _isPaused ? Icons.play_arrow : Icons.pause,
+                    color: Colors.white,
+                  ),
+                  onPressed: _togglePause,
+                ),
+                IconButton(
+                  tooltip: 'Flip camera',
+                  icon: const Icon(Icons.flip_camera_ios, color: Colors.white),
+                  onPressed: _controller.flipCamera,
+                ),
+                IconButton(
+                  tooltip: 'Take screenshot',
+                  icon: const Icon(Icons.camera_alt_outlined,
+                      color: Colors.white),
+                  onPressed: _takeScreenshot,
+                ),
+                if (_supportsIntensityControls)
+                  IconButton(
+                    tooltip: _showControls
+                        ? 'Hide intensity sliders'
+                        : 'Show sliders',
+                    icon: Icon(
+                      _showControls ? Icons.tune : Icons.tune_outlined,
+                      color: _showControls
+                          ? Colors.deepPurpleAccent
+                          : Colors.white,
+                    ),
+                    onPressed: () {
+                      setState(() => _showControls = !_showControls);
+                    },
+                  ),
+              ],
+            ],
+          ),
         ),
-        Switch(
-          value: value,
-          onChanged: onChanged,
-          activeColor: Colors.deepPurple,
+      ),
+    );
+  }
+
+  Widget _buildBottomPanel() {
+    return SafeArea(
+      child: Align(
+        alignment: Alignment.bottomCenter,
+        child: Container(
+          margin: const EdgeInsets.all(12),
+          padding: const EdgeInsets.symmetric(vertical: 14),
+          decoration: BoxDecoration(
+            color: Colors.black.withValues(alpha: 0.72),
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              SizedBox(
+                height: 44,
+                child: ListView.separated(
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  scrollDirection: Axis.horizontal,
+                  itemCount: _effects.length,
+                  separatorBuilder: (_, __) => const SizedBox(width: 8),
+                  itemBuilder: (context, index) {
+                    final effect = _effects[index];
+                    final isSelected = effect.path == _currentEffectPath;
+                    return ChoiceChip(
+                      avatar: Icon(
+                        effect.icon,
+                        size: 16,
+                        color: isSelected ? Colors.white : Colors.white70,
+                      ),
+                      label: Text(effect.name),
+                      selected: isSelected,
+                      onSelected: (_) => _selectEffect(effect.path),
+                      selectedColor: Colors.deepPurpleAccent,
+                      backgroundColor: Colors.white.withValues(alpha: 0.1),
+                      labelStyle: TextStyle(
+                        color: isSelected ? Colors.white : Colors.white70,
+                        fontWeight:
+                            isSelected ? FontWeight.w600 : FontWeight.normal,
+                        fontSize: 13,
+                      ),
+                      side: BorderSide.none,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(22),
+                      ),
+                    );
+                  },
+                ),
+              ),
+              if (_showControls && _supportsIntensityControls) ...[
+                const SizedBox(height: 10),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Column(
+                    children: [
+                      _IntensitySlider(
+                        label: 'Beauty',
+                        value: _beautyIntensity,
+                        onChanged: (v) {
+                          setState(() => _beautyIntensity = v);
+                          _setBeautySoftAmount(v);
+                        },
+                      ),
+                      _IntensitySlider(
+                        label: 'Smoothness',
+                        value: _smoothnessIntensity,
+                        onChanged: (v) {
+                          setState(() => _smoothnessIntensity = v);
+                          _setBeautySmoothingAmount(v);
+                        },
+                      ),
+                      _IntensitySlider(
+                        label: 'Brightness',
+                        value: _brightnessIntensity,
+                        onChanged: (v) {
+                          setState(() => _brightnessIntensity = v);
+                          _setLutBrightnessAmount(v);
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _IntensitySlider extends StatelessWidget {
+  final String label;
+  final double value;
+  final ValueChanged<double> onChanged;
+
+  const _IntensitySlider({
+    required this.label,
+    required this.value,
+    required this.onChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        SizedBox(
+          width: 82,
+          child: Text(
+            label,
+            style: const TextStyle(color: Colors.white70, fontSize: 12),
+          ),
+        ),
+        Expanded(
+          child: SliderTheme(
+            data: SliderTheme.of(context).copyWith(
+              trackHeight: 3,
+              thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
+              overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
+            ),
+            child: Slider(
+              value: value,
+              onChanged: onChanged,
+              min: 0.0,
+              max: 1.0,
+              activeColor: Colors.deepPurpleAccent,
+              inactiveColor: Colors.white24,
+            ),
+          ),
+        ),
+        SizedBox(
+          width: 36,
+          child: Text(
+            '${(value * 100).round()}%',
+            textAlign: TextAlign.right,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 12,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
         ),
       ],
     );

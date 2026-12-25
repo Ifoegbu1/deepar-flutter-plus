@@ -6,6 +6,8 @@ import android.graphics.Bitmap;
 import android.graphics.SurfaceTexture;
 import android.media.Image;
 import android.media.MediaScannerConnection;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.format.DateFormat;
 import android.util.Log;
 import android.view.Surface;
@@ -28,6 +30,9 @@ import android.graphics.Matrix;
 import android.graphics.RectF;
 import java.nio.ByteOrder;
 import java.nio.Buffer;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import ai.deepar.ar.ARErrorType;
 import ai.deepar.ar.AREventListener;
@@ -374,193 +379,165 @@ public class DeepArPlugin implements FlutterPlugin, AREventListener, ActivityAwa
     }
 
     private void processStaticImage(String imagePath, String outputPath, Result result) {
-        try {
-            // Load the image from the provided path
-            Bitmap inputBitmap = BitmapFactory.decodeFile(imagePath);
-            if (inputBitmap == null) {
-                result.error("INVALID_IMAGE", "Could not load image from path: " + imagePath, null);
-                return;
-            }
-
-            Log.d(TAG, "Processing static image: " + imagePath + " (" +
-                  inputBitmap.getWidth() + "x" + inputBitmap.getHeight() + ")");
-
-            // Use the improved DeepAR approach for static image processing
-            processStaticImageImproved(inputBitmap, outputPath, result);
-
-        } catch (Exception e) {
-            Log.e(TAG, "Error processing static image: " + e.getMessage(), e);
-            result.error("PROCESSING_ERROR", "Failed to process image: " + e.getMessage(), null);
+        if (deepAR == null) {
+            result.error("NOT_INITIALIZED", "DeepAR is not initialized", null);
+            return;
         }
+
+        final Handler mainHandler = new Handler(Looper.getMainLooper());
+        final AREventListener originalListener = this;
+
+        Executors.newSingleThreadExecutor().execute(() -> {
+            try {
+                Bitmap inputBitmap = BitmapFactory.decodeFile(imagePath);
+                if (inputBitmap == null) {
+                    mainHandler.post(() -> result.error(
+                            "INVALID_IMAGE", "Could not load image from path: " + imagePath, null));
+                    return;
+                }
+
+                Log.d(TAG, "Processing static image: " + imagePath + " (" +
+                        inputBitmap.getWidth() + "x" + inputBitmap.getHeight() + ")");
+
+                int targetWidth = 720;
+                int targetHeight = 1280;
+                Bitmap processedBitmap = scaleCenterCrop(inputBitmap, targetHeight, targetWidth);
+
+                final int finalWidth = processedBitmap.getWidth();
+                final int finalHeight = processedBitmap.getHeight();
+
+                byte[] nv21Bytes = getNV21(finalWidth, finalHeight, processedBitmap);
+                final ByteBuffer nv21Buffer = ByteBuffer.allocateDirect(nv21Bytes.length);
+                nv21Buffer.order(ByteOrder.nativeOrder());
+                nv21Buffer.put(nv21Bytes);
+                nv21Buffer.position(0);
+
+                mainHandler.post(() -> startAsyncStaticProcessing(
+                        nv21Buffer, finalWidth, finalHeight, outputPath, originalListener, mainHandler, result));
+            } catch (Exception e) {
+                Log.e(TAG, "Error preparing static image: " + e.getMessage(), e);
+                mainHandler.post(() -> result.error(
+                        "PROCESSING_ERROR", "Failed to process image: " + e.getMessage(), null));
+            }
+        });
     }
 
-    /**
-     * Static image processing using frameAvailable callback approach (based on Java Android example)
-     */
-    private void processStaticImageImproved(Bitmap inputBitmap, String outputPath, Result result) {
-        final File outputFile = new File(outputPath);
-        final AREventListener originalListener = this;
-        
-        try {
-            Log.d(TAG, "Starting frameAvailable-based static image processing with bitmap: " + 
-                  inputBitmap.getWidth() + "x" + inputBitmap.getHeight());
+    private void startAsyncStaticProcessing(
+            ByteBuffer nv21Buffer,
+            int finalWidth,
+            int finalHeight,
+            String outputPath,
+            AREventListener originalListener,
+            Handler mainHandler,
+            Result result) {
+        if (deepAR == null) {
+            result.error("NOT_INITIALIZED", "DeepAR is not initialized", null);
+            return;
+        }
 
-            // Configure DeepAR for static image processing (following Java example)
-            // Use standard DeepAR resolutions: 720x1280 for portrait mode
-            int targetWidth = 720;
-            int targetHeight = 1280;
-            
-            // Scale and crop the input image to fit DeepAR's expected dimensions
-            Bitmap processedBitmap = scaleCenterCrop(inputBitmap, targetHeight, targetWidth);
-            // Rotate for proper orientation (as done in Java example)
-            processedBitmap = rotateBitmap(processedBitmap, 180);
-            
-            final int finalWidth = processedBitmap.getWidth();
-            final int finalHeight = processedBitmap.getHeight();
-            
-            Log.d(TAG, "Image preprocessed to: " + finalWidth + "x" + finalHeight);
-            
-            // Disable live mode and set off-screen rendering
-            deepAR.changeLiveMode(false);
-            deepAR.setOffscreenRendering(finalWidth, finalHeight);
-            
-            Log.d(TAG, "DeepAR configured for off-screen rendering");
-            
-            // Convert bitmap to YUV format (as done in the Java example)
-            byte[] nv21Bytes = getNV21(finalWidth, finalHeight, processedBitmap);
-            ByteBuffer nv21Buffer = ByteBuffer.allocateDirect(nv21Bytes.length);
-            nv21Buffer.order(ByteOrder.nativeOrder());
-            nv21Buffer.put(nv21Bytes);
-            nv21Buffer.position(0);
-            
-            Log.d(TAG, "Image converted to YUV format");
-            
-            final Object processingLock = new Object();
-            final boolean[] processingComplete = {false};
-            final boolean[] processingSuccess = {false};
-            
-            // Set up frameAvailable listener to capture the processed result
-            deepAR.setAREventListener(new AREventListener() {
-                @Override
-                public void frameAvailable(Image frame) {
-                    if (frame != null && !processingComplete[0]) {
-                        Log.d(TAG, "Frame available - capturing processed result");
-                        
-                        try {
-                            // Extract bitmap from the frame (following Java example)
-                            final Image.Plane[] planes = frame.getPlanes();
-                            final Buffer buffer = planes[0].getBuffer().rewind();
-                            int pixelStride = planes[0].getPixelStride();
-                            int rowStride = planes[0].getRowStride();
-                            int rowPadding = rowStride - pixelStride * finalWidth;
-                            
-                            Bitmap bitmap = Bitmap.createBitmap(
-                                finalWidth + rowPadding / pixelStride, 
-                                finalHeight, 
-                                Bitmap.Config.ARGB_8888
-                            );
-                            bitmap.copyPixelsFromBuffer(buffer);
-                            
-                            // Save the processed image
-                            FileOutputStream outputStream = new FileOutputStream(outputFile);
-                            bitmap.compress(Bitmap.CompressFormat.JPEG, 95, outputStream);
-                            outputStream.flush();
-                            outputStream.close();
-                            
-                            synchronized (processingLock) {
-                                processingSuccess[0] = true;
-                                processingComplete[0] = true;
-                                processingLock.notify();
-                            }
-                            
-                            Log.d(TAG, "Successfully captured and saved processed frame");
-                        } catch (Exception e) {
-                            Log.e(TAG, "Error processing frame", e);
-                            synchronized (processingLock) {
-                                processingComplete[0] = true;
-                                processingLock.notify();
-                            }
-                        }
-                    }
-                }
-                
-                @Override public void screenshotTaken(Bitmap bitmap) {}
-                @Override public void videoRecordingStarted() {}
-                @Override public void videoRecordingFinished() {}
-                @Override public void videoRecordingFailed() {}
-                @Override public void videoRecordingPrepared() {}
-                @Override public void shutdownFinished() {}
-                @Override public void initialized() {}
-                @Override public void faceVisibilityChanged(boolean b) {}
-                @Override public void imageVisibilityChanged(String s, boolean b) {}
-                @Override public void error(ARErrorType arErrorType, String s) {
-                    Log.e(TAG, "DeepAR error during processing: " + s);
-                    synchronized (processingLock) {
-                        processingComplete[0] = true;
-                        processingLock.notify();
-                    }
-                }
-                @Override public void effectSwitched(String s) {}
-            });
-            
-            // Feed the image to DeepAR (multiple frames as in the Java example)
-            Log.d(TAG, "Feeding frames to DeepAR for processing");
-            
-            try {
-                // Feed at least 2 frames to jumpstart tracking and rendering process
-                // (as done in the Java example)
-                Thread.sleep(100);
-                deepAR.receiveFrame(nv21Buffer, finalWidth, finalHeight, 
-                                 270, false, DeepARImageFormat.YUV_NV21, 1);
-                Log.d(TAG, "First frame fed to DeepAR");
-                
-                Thread.sleep(100);
-                deepAR.receiveFrame(nv21Buffer, finalWidth, finalHeight, 
-                                 270, false, DeepARImageFormat.YUV_NV21, 1);
-                Log.d(TAG, "Second frame fed to DeepAR (processing should start)");
-                
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new RuntimeException("Processing interrupted", e);
+        final File outputFile = new File(outputPath);
+        final AtomicBoolean finished = new AtomicBoolean(false);
+        final AtomicInteger frameCount = new AtomicInteger(0);
+
+        final Runnable timeoutRunnable = () -> {
+            if (finished.compareAndSet(false, true)) {
+                Log.e(TAG, "Static image processing timed out");
+                restoreOriginalState(originalListener);
+                result.error("TIMEOUT_ERROR", "Image processing timed out", null);
             }
-            
-            // Wait for processing to complete
-            synchronized (processingLock) {
-                long startTime = System.currentTimeMillis();
-                long timeoutMs = 30000; // 30 seconds timeout
-                
-                while (!processingComplete[0] && (System.currentTimeMillis() - startTime) < timeoutMs) {
-                    try {
-                        processingLock.wait(1000);
-                        long elapsed = System.currentTimeMillis() - startTime;
-                        if (elapsed % 5000 < 1000) {
-                            Log.d(TAG, "Processing... " + (elapsed / 1000) + "s elapsed");
-                        }
-                    } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
-                        break;
-                    }
+        };
+
+        deepAR.changeLiveMode(false);
+        deepAR.setOffscreenRendering(finalWidth, finalHeight);
+
+        deepAR.setAREventListener(new AREventListener() {
+            @Override
+            public void frameAvailable(Image frame) {
+                if (frame == null || finished.get()) {
+                    return;
                 }
-                
-                long totalTime = System.currentTimeMillis() - startTime;
-                Log.d(TAG, "Processing completed in " + totalTime + "ms");
+                int count = frameCount.incrementAndGet();
+                if (count < 2) {
+                    return;
+                }
+                if (!finished.compareAndSet(false, true)) {
+                    return;
+                }
+
+                mainHandler.removeCallbacks(timeoutRunnable);
+                try {
+                    final Image.Plane[] planes = frame.getPlanes();
+                    final Buffer buffer = planes[0].getBuffer().rewind();
+                    int pixelStride = planes[0].getPixelStride();
+                    int rowStride = planes[0].getRowStride();
+                    int rowPadding = rowStride - pixelStride * finalWidth;
+
+                    Bitmap bitmap = Bitmap.createBitmap(
+                            finalWidth + rowPadding / pixelStride,
+                            finalHeight,
+                            Bitmap.Config.ARGB_8888
+                    );
+                    bitmap.copyPixelsFromBuffer(buffer);
+
+                    if (rowPadding > 0) {
+                        Bitmap cropped = Bitmap.createBitmap(bitmap, 0, 0, finalWidth, finalHeight);
+                        bitmap.recycle();
+                        bitmap = cropped;
+                    }
+
+                    FileOutputStream outputStream = new FileOutputStream(outputFile);
+                    bitmap.compress(Bitmap.CompressFormat.JPEG, 95, outputStream);
+                    outputStream.flush();
+                    outputStream.close();
+                    bitmap.recycle();
+
+                    mainHandler.post(() -> {
+                        restoreOriginalState(originalListener);
+                        result.success(outputPath);
+                    });
+                } catch (Exception e) {
+                    Log.e(TAG, "Error saving processed frame", e);
+                    mainHandler.post(() -> {
+                        restoreOriginalState(originalListener);
+                        result.error("PROCESSING_ERROR", "Failed to save processed frame: " + e.getMessage(), null);
+                    });
+                }
             }
-            
-            // Check if processing was successful
-            if (processingSuccess[0]) {
-                Log.d(TAG, "Processed image saved to: " + outputPath);
-                result.success(outputPath);
-            } else {
-                Log.e(TAG, "Image processing failed or timed out");
-                result.error("PROCESSING_ERROR", "Image processing failed or timed out", null);
+
+            @Override public void screenshotTaken(Bitmap bitmap) {}
+            @Override public void videoRecordingStarted() {}
+            @Override public void videoRecordingFinished() {}
+            @Override public void videoRecordingFailed() {}
+            @Override public void videoRecordingPrepared() {}
+            @Override public void shutdownFinished() {}
+            @Override public void initialized() {}
+            @Override public void faceVisibilityChanged(boolean b) {}
+            @Override public void imageVisibilityChanged(String s, boolean b) {}
+            @Override public void error(ARErrorType arErrorType, String s) {
+                Log.e(TAG, "DeepAR error during processing: " + s);
+                if (finished.compareAndSet(false, true)) {
+                    mainHandler.removeCallbacks(timeoutRunnable);
+                    mainHandler.post(() -> {
+                        restoreOriginalState(originalListener);
+                        result.error("PROCESSING_ERROR", s, null);
+                    });
+                }
             }
-            
-        } catch (Exception e) {
-            Log.e(TAG, "Error in static image processing: " + e.getMessage(), e);
-            result.error("PROCESSING_ERROR", "Failed to process image: " + e.getMessage(), null);
-        } finally {
-            // Restore original state
-            restoreOriginalState(originalListener);
+            @Override public void effectSwitched(String s) {}
+        });
+
+        mainHandler.postDelayed(timeoutRunnable, 12000);
+
+        int[] delaysMs = {100, 250, 450};
+        for (int delay : delaysMs) {
+            mainHandler.postDelayed(() -> {
+                if (!finished.get() && deepAR != null) {
+                    nv21Buffer.position(0);
+                    deepAR.receiveFrame(
+                            nv21Buffer, finalWidth, finalHeight,
+                            0, false, DeepARImageFormat.YUV_NV21, 1);
+                }
+            }, delay);
         }
     }
 

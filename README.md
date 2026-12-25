@@ -6,9 +6,13 @@ This plugin is a fork of the official SDK for [DeepAR](https://pub.dev/packages/
 
 The current version of plugin supports:
 
-- Face detection with visibility callbacks ✨ (New in v0.2.0!)
-- Process static images with DeepAR effects ✨ (New in v0.2.0!)
-- Load effects from assets, file paths, and URLs with caching ✅
+- Android 16KB page size compliance (`ai.deepar.ar:DeepAR:5.6.22` + CameraX `1.4.2`) ✅
+- Load effects from assets, file paths, and URLs with automatic caching & download progress (`onProgress`) ✅
+- Clear/reset effects, filters, and masks (`clearEffect()`, `clearFilter()`, `clearFaceMask()`, `clearAllEffects()`) ✅
+- Pause & resume camera rendering (`pause()`, `resume()`) ✅
+- Processed AR frame streaming for external video SDKs like Agora (`startFrameCapture()`, `frameStream`) ✅
+- Face detection with visibility callbacks ✨
+- Process static images with DeepAR effects ✨
 - Live AR previews ✅
 - Take screenshots ✅
 - Record Videos ✅
@@ -167,13 +171,38 @@ await _controller.switchEffect("assets/effects/my_effect.deepar");
 // Using file path
 await _controller.switchEffect("/path/to/effect/file.deepar");
 
-// Using URL (automatically cached)
-await _controller.switchEffect("https://example.com/effects/my_effect.deepar");
+// Using URL (automatically cached, with optional download progress callback)
+await _controller.switchEffect(
+  "https://example.com/effects/my_effect.deepar",
+  onProgress: (progress, downloaded, totalSize) {
+    // Only called when downloading; skipped on instant cache hits
+    print('Download progress: $progress ($downloaded / $totalSize bytes)');
+  },
+);
 
 // Same applies for filters and masks
-await _controller.switchFilter("https://example.com/filters/beauty.deepar");
-await _controller.switchFaceMask("https://example.com/masks/funny_mask.deepar");
+await _controller.switchFilter(
+  "https://example.com/filters/beauty.deepar",
+  onProgress: (progress, downloaded, totalSize) {},
+);
+await _controller.switchFaceMask(
+  "https://example.com/masks/funny_mask.deepar",
+  onProgress: (progress, downloaded, totalSize) {},
+);
+
+// Clear active effects/filters/masks or clear the URL download cache
+await _controller.clearEffect();
+await _controller.clearFilter();
+await _controller.clearFaceMask();
+await _controller.clearAllEffects();
+await _controller.clearEffectCache();
+
+// Pause and resume camera rendering without destroying resources
+await _controller.pause();
+await _controller.resume();
 ```
+
+For a complete example of URL downloading with smooth progress and caching, see [url_effect_example.dart](example/lib/url_effect_example.dart).
 
 Note:
 

@@ -9,6 +9,7 @@ import 'package:permission_handler/permission_handler.dart';
 
 import 'filter_intensity_example.dart';
 import 'photo_edit_example.dart';
+import 'url_effect_example.dart';
 
 void main() {
   runApp(const MyApp());
@@ -69,6 +70,20 @@ class ExampleList extends StatelessWidget {
               );
             },
           ),
+          ListTile(
+            title: const Text('URL Effect Loader'),
+            subtitle: const Text(
+                'Paste a .deepar URL, download with progress, and preview live'),
+            trailing: const Icon(Icons.arrow_forward_ios),
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (context) => const UrlEffectExample(),
+                ),
+              );
+            },
+          ),
         ],
       ),
     );
@@ -86,10 +101,12 @@ class _ARViewState extends State<ARView> {
   final DeepArControllerPlus _controller = DeepArControllerPlus();
   bool _isInitialized = false;
   final String _effectURL = 'assets/effects/background_blur.deepar';
+  // ignore: unused_field
+  double _downloadProgress = 0;
+  StreamSubscription<FileResponse>? _downloadSubscription;
 
   @override
   void initState() {
-    _controller = DeepArControllerPlus();
     _checkPermissionsAndInitialize();
 
     super.initState();
@@ -124,16 +141,6 @@ class _ARViewState extends State<ARView> {
     }
   }
 
-  @override
-  void didUpdateWidget(ARView oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.effect != widget.effect) {
-      // Cancel any ongoing download
-      _cancelDownload();
-      _switchEffect();
-    }
-  }
-
   void _cancelDownload() {
     _downloadProgress = 0;
     _downloadSubscription?.cancel();
@@ -148,7 +155,7 @@ class _ARViewState extends State<ARView> {
     });
 
     final fileStream = DefaultCacheManager().getFileStream(
-      widget.effect,
+      _effectURL,
       withProgress: true,
     );
 
@@ -250,7 +257,7 @@ class _ARViewState extends State<ARView> {
         log('Timeout waiting for iOS view initialization');
         timer.cancel();
       }
-    }
+    });
   }
 
   @override

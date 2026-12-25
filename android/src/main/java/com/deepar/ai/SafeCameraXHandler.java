@@ -24,8 +24,6 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import ai.deepar.ar.CameraResolutionPreset;
@@ -61,7 +59,6 @@ public class SafeCameraXHandler implements MethodChannel.MethodCallHandler {
     // Added for safety
     private final AtomicBoolean isDestroyed = new AtomicBoolean(false);
     private final AtomicBoolean isCameraStarted = new AtomicBoolean(false);
-    private final ExecutorService cameraExecutor = Executors.newSingleThreadExecutor();
 
     @Override
     public void onMethodCall(@NonNull MethodCall call, @NonNull MethodChannel.Result result) {
@@ -329,6 +326,19 @@ public class SafeCameraXHandler implements MethodChannel.MethodCallHandler {
                 };
 
                 CameraSelector cameraSelector = new CameraSelector.Builder().requireLensFacing(lensFacing).build();
+                if (!processCameraProvider.hasCamera(cameraSelector)) {
+                    int fallbackLens = lensFacing == CameraSelector.LENS_FACING_FRONT
+                            ? CameraSelector.LENS_FACING_BACK
+                            : CameraSelector.LENS_FACING_FRONT;
+                    CameraSelector fallbackSelector = new CameraSelector.Builder()
+                            .requireLensFacing(fallbackLens)
+                            .build();
+                    if (processCameraProvider.hasCamera(fallbackSelector)) {
+                        Log.w(TAG, "Requested camera lens " + lensFacing + " unavailable; falling back to " + fallbackLens);
+                        lensFacing = fallbackLens;
+                        cameraSelector = fallbackSelector;
+                    }
+                }
 
                 ResolutionSelector resolutionSelector = new ResolutionSelector.Builder()
                         .setResolutionStrategy(new ResolutionStrategy(
@@ -341,7 +351,7 @@ public class SafeCameraXHandler implements MethodChannel.MethodCallHandler {
                         .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                         .build();
 
-                imageAnalysis.setAnalyzer(cameraExecutor, analyzer);
+                imageAnalysis.setAnalyzer(executor, analyzer);
 
                 processCameraProvider.unbindAll();
 
@@ -391,7 +401,6 @@ public class SafeCameraXHandler implements MethodChannel.MethodCallHandler {
                     }
                 }
                 buffers = null;
-                cameraExecutor.shutdown();
 
                 Log.d(TAG, "SafeCameraXHandler destroyed successfully");
             } catch (Exception e) {
